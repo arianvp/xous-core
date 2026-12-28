@@ -30,6 +30,8 @@ pub mod hid;
 pub mod key_material;
 mod large_blobs;
 pub mod main_hid;
+#[cfg(feature = "ml-dsa")]
+pub mod ml_dsa;
 mod pin_protocol;
 pub mod response;
 pub mod status_code;
@@ -129,8 +131,7 @@ pub const U2F_VERSION_STRING: &str = "U2F_V2";
 // TODO(#106) change to final string when ready
 pub const FIDO2_1_VERSION_STRING: &str = "FIDO_2_1_PRE";
 
-// We currently only support one algorithm for signatures: ES256.
-// This algorithm is requested in MakeCredential and advertized in GetInfo.
+// Signature algorithms that can be requested in MakeCredential and are advertised in GetInfo.
 pub const ES256_CRED_PARAM: PublicKeyCredentialParameter = PublicKeyCredentialParameter {
     cred_type: PublicKeyCredentialType::PublicKey,
     alg: SignatureAlgorithm::Es256,
@@ -142,10 +143,26 @@ pub const EDDSA_CRED_PARAM: PublicKeyCredentialParameter = PublicKeyCredentialPa
     alg: SignatureAlgorithm::Eddsa,
 };
 
+#[cfg(feature = "ml-dsa")]
+pub const ML_DSA_44_CRED_PARAM: PublicKeyCredentialParameter = PublicKeyCredentialParameter {
+    cred_type: PublicKeyCredentialType::PublicKey,
+    alg: SignatureAlgorithm::MlDsa44,
+};
+
+#[cfg(feature = "ml-dsa")]
+pub const ML_DSA_65_CRED_PARAM: PublicKeyCredentialParameter = PublicKeyCredentialParameter {
+    cred_type: PublicKeyCredentialType::PublicKey,
+    alg: SignatureAlgorithm::MlDsa65,
+};
+
 const SUPPORTED_CRED_PARAMS: &[PublicKeyCredentialParameter] = &[
     ES256_CRED_PARAM,
     #[cfg(feature = "ed25519")]
     EDDSA_CRED_PARAM,
+    #[cfg(feature = "ml-dsa")]
+    ML_DSA_44_CRED_PARAM,
+    #[cfg(feature = "ml-dsa")]
+    ML_DSA_65_CRED_PARAM,
 ];
 
 fn get_preferred_cred_param(
@@ -978,7 +995,7 @@ impl CtapState {
         } else {
             None
         };
-        let (signature, x5c) = match attestation_id {
+        let (alg, signature, x5c) = match attestation_id {
             Some(id) => {
                 let Attestation {
                     private_key,
@@ -989,16 +1006,21 @@ impl CtapState {
                     .ok_or(Ctap2StatusCode::CTAP2_ERR_VENDOR_INTERNAL_ERROR)?;
                 let attestation_key = ecdsa::SecKey::from_bytes(&private_key).unwrap();
                 (
+                    SignatureAlgorithm::Es256,
                     attestation_key
                         .sign_rfc6979::<Sha256>(&signature_data)
                         .to_asn1_der(),
                     Some(vec![certificate]),
                 )
             }
-            None => (private_key.sign_and_encode(env, &signature_data)?, None),
+            None => (
+                private_key.signature_algorithm(),
+                private_key.sign_and_encode(env, &signature_data)?,
+                None,
+            ),
         };
         let attestation_statement = PackedAttestationStatement {
-            alg: SignatureAlgorithm::Es256 as i64,
+            alg: alg as i64,
             sig: signature,
             x5c,
             ecdaa_key_id: None,

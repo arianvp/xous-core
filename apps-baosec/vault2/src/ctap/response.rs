@@ -14,7 +14,8 @@
 // limitations under the License.
 
 use super::data_formats::{
-    AuthenticatorTransport, CoseKey, CredentialProtectionPolicy, PackedAttestationStatement,
+    AuthenticatorTransport, CoseKey, CredentialProtectionPolicy, CredentialPublicKey,
+    PackedAttestationStatement,
     PublicKeyCredentialDescriptor, PublicKeyCredentialParameter, PublicKeyCredentialRpEntity,
     PublicKeyCredentialUserEntity,
 };
@@ -266,7 +267,7 @@ pub struct AuthenticatorCredentialManagementResponse {
     pub total_rps: Option<u64>,
     pub user: Option<PublicKeyCredentialUserEntity>,
     pub credential_id: Option<PublicKeyCredentialDescriptor>,
-    pub public_key: Option<CoseKey>,
+    pub public_key: Option<CredentialPublicKey>,
     pub total_credentials: Option<u64>,
     pub cred_protect: Option<CredentialProtectionPolicy>,
     pub large_blob_key: Option<Vec<u8>>,
@@ -580,7 +581,7 @@ mod test {
             total_rps: Some(3),
             user: Some(user.clone()),
             credential_id: Some(cred_descriptor.clone()),
-            public_key: Some(cose_key.clone()),
+            public_key: Some(cose_key.clone().into()),
             total_credentials: Some(2),
             cred_protect: Some(CredentialProtectionPolicy::UserVerificationOptional),
             large_blob_key: Some(vec![0xBB; 64]),

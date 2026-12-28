@@ -31,6 +31,11 @@ use cbor::{cbor_array_vec, cbor_map, cbor_map_options, destructure_cbor_map};
 pub const ES256_ALGORITHM: i64 = -7;
 #[cfg(feature = "ed25519")]
 pub const EDDSA_ALGORITHM: i64 = -8;
+// COSE algorithm identifiers for ML-DSA (FIPS 204), as registered with IANA.
+#[cfg(feature = "ml-dsa")]
+pub const ML_DSA_44_ALGORITHM: i64 = -48;
+#[cfg(feature = "ml-dsa")]
+pub const ML_DSA_65_ALGORITHM: i64 = -49;
 
 // https://www.w3.org/TR/webauthn/#dictdef-publickeycredentialrpentity
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -511,6 +516,10 @@ pub enum SignatureAlgorithm {
     Es256 = ES256_ALGORITHM as isize,
     #[cfg(feature = "ed25519")]
     Eddsa = EDDSA_ALGORITHM as isize,
+    #[cfg(feature = "ml-dsa")]
+    MlDsa44 = ML_DSA_44_ALGORITHM as isize,
+    #[cfg(feature = "ml-dsa")]
+    MlDsa65 = ML_DSA_65_ALGORITHM as isize,
     // This is the default for all numbers not covered above.
     // Unknown types should be ignored, instead of returning errors.
     Unknown = 0,
@@ -528,6 +537,10 @@ impl From<i64> for SignatureAlgorithm {
             ES256_ALGORITHM => SignatureAlgorithm::Es256,
             #[cfg(feature = "ed25519")]
             EDDSA_ALGORITHM => SignatureAlgorithm::Eddsa,
+            #[cfg(feature = "ml-dsa")]
+            ML_DSA_44_ALGORITHM => SignatureAlgorithm::MlDsa44,
+            #[cfg(feature = "ml-dsa")]
+            ML_DSA_65_ALGORITHM => SignatureAlgorithm::MlDsa65,
             _ => SignatureAlgorithm::Unknown,
         }
     }
@@ -859,6 +872,42 @@ impl From<ed25519_compact::PublicKey> for CoseKey {
             key_type: CoseKey::OKP_KEY_TYPE,
             curve: CoseKey::ED25519_CURVE,
             algorithm: EDDSA_ALGORITHM,
+        }
+    }
+}
+
+/// The COSE encoding of a credential public key.
+///
+/// Elliptic curve keys reuse [`CoseKey`]. ML-DSA keys are too large for it and use the
+/// Algorithm Key Pair (AKP) key type, which carries the encoded public key as a byte string.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CredentialPublicKey {
+    Ec(CoseKey),
+    #[cfg(feature = "ml-dsa")]
+    Akp { algorithm: i64, public_key: Vec<u8> },
+}
+
+impl CredentialPublicKey {
+    #[cfg(feature = "ml-dsa")]
+    const AKP_KEY_TYPE: i64 = 7;
+}
+
+impl From<CoseKey> for CredentialPublicKey {
+    fn from(cose_key: CoseKey) -> Self {
+        CredentialPublicKey::Ec(cose_key)
+    }
+}
+
+impl From<CredentialPublicKey> for cbor::Value {
+    fn from(public_key: CredentialPublicKey) -> Self {
+        match public_key {
+            CredentialPublicKey::Ec(cose_key) => cose_key.into(),
+            #[cfg(feature = "ml-dsa")]
+            CredentialPublicKey::Akp { algorithm, public_key } => cbor_map! {
+                1 => CredentialPublicKey::AKP_KEY_TYPE,
+                3 => algorithm,
+                -1 => public_key,
+            },
         }
     }
 }
@@ -1693,6 +1742,34 @@ mod test {
     #[cfg(feature = "ed25519")]
     fn test_from_into_ed25519_public_key_credential_parameter() {
         test_from_into_public_key_credential_parameter(EDDSA_ALGORITHM, SignatureAlgorithm::Eddsa);
+    }
+
+    #[test]
+    #[cfg(feature = "ml-dsa")]
+    fn test_from_into_ml_dsa_public_key_credential_parameter() {
+        test_from_into_public_key_credential_parameter(
+            ML_DSA_44_ALGORITHM,
+            SignatureAlgorithm::MlDsa44,
+        );
+        test_from_into_public_key_credential_parameter(
+            ML_DSA_65_ALGORITHM,
+            SignatureAlgorithm::MlDsa65,
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "ml-dsa")]
+    fn test_akp_credential_public_key_encoding() {
+        let public_key = CredentialPublicKey::Akp {
+            algorithm: ML_DSA_44_ALGORITHM,
+            public_key: vec![0x42; 1312],
+        };
+        let mut encoded = Vec::new();
+        cbor::write(public_key.into(), &mut encoded).unwrap();
+        // {1 (kty): 7 (AKP), 3 (alg): -48, -1 (pub): 1312-byte string}
+        let mut expected = vec![0xA3, 0x01, 0x07, 0x03, 0x38, 0x2F, 0x20, 0x59, 0x05, 0x20];
+        expected.extend([0x42; 1312]);
+        assert_eq!(encoded, expected);
     }
 
     #[test]
