@@ -1543,13 +1543,15 @@ impl CtapState {
         let mut auth_data = vec![];
         auth_data.extend(rp_id_hash);
         auth_data.push(flag_byte);
-        // The global counter is only increased if use_signature_counter() is true.
-        // It uses a big-endian representation.
+        // WebAuthn reads a counter of 0 as "not supported". Any other value that does not increase
+        // looks like a cloned authenticator. It uses a big-endian representation.
+        let counter = if env.customization().use_signature_counter() {
+            storage::global_signature_counter(env)?
+        } else {
+            0
+        };
         let mut signature_counter = [0u8; 4];
-        BigEndian::write_u32(
-            &mut signature_counter,
-            storage::global_signature_counter(env)?,
-        );
+        BigEndian::write_u32(&mut signature_counter, counter);
         auth_data.extend(&signature_counter);
         Ok(auth_data)
     }
