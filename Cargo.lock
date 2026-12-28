@@ -4890,6 +4890,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "624a8340c38c1b80fd549087862da4ba43e08858af025b236e509b6649fc13d5"
 
 [[package]]
+name = "opensk-core"
+version = "0.1.0"
+dependencies = [
+ "arrayref",
+ "byteorder",
+ "cbor-vault2",
+ "ctap-crypto-vault2",
+ "ed25519-compact",
+ "enum-iterator",
+ "locales",
+ "log",
+ "ml-dsa",
+ "persistent_store",
+ "subtle",
+]
+
+[[package]]
 name = "option-block"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7903,17 +7920,16 @@ dependencies = [
  "chrono",
  "ctap-crypto-vault2",
  "digest 0.9.0",
- "ed25519-compact",
  "enum-iterator",
  "hex 0.4.3",
  "hmac 0.12.1",
  "keystore",
  "locales",
  "log",
- "ml-dsa",
  "modals",
  "num-derive 0.4.2",
  "num-traits",
+ "opensk-core",
  "passwords",
  "pddb",
  "persistent_store",

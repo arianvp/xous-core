@@ -32,9 +32,10 @@ use std::time::Duration;
 #[cfg(test)]
 use enum_iterator::IntoEnumIterator;
 
-use crate::vault_api::{
-    COMMAND_BACKUP_TOTP_CODES, COMMAND_RESTORE_TOTP_CODES, COMMAND_RESET_SESSION
-};
+/// Vendor CTAPHID commands handled by vault2 for TOTP backup and restore.
+pub const COMMAND_RESTORE_TOTP_CODES: u8 = 0x71;
+pub const COMMAND_BACKUP_TOTP_CODES: u8 = 0x72;
+pub const COMMAND_RESET_SESSION: u8 = 0x74;
 
 pub type HidPacket = [u8; 64];
 pub type ChannelID = [u8; 4];
