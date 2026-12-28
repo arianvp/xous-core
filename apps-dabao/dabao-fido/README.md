@@ -32,15 +32,60 @@ on how many there can be. Up to 50 discoverable credentials (passkeys) are store
 Everything is stored in the keystore's application slots `APP_FIDO_INDICES` (see
 `libs/bao1x-api/src/offsets/dabao.rs`), 44 KiB in all. Each value is wrapped with AES-KWP under
 the keystore's master key before it is written, so the slots on their own do not reveal the
-credentials. A CTAP reset wipes them. The record format and how it handles power loss are
+credentials. A CTAP reset wipes the credentials and PIN, and keeps the attestation. The record format and how it handles power loss are
 described in `src/slot_store.rs`.
 
 The signature counter is not used, so signing in does not write to storage; relying parties see
 a counter that stays 0, which WebAuthn defines as "no counter".
 
+## Attestation
+
+New credentials are self-attested until an attestation is provisioned. Attestation keys are
+ML-DSA-44, so nothing depends on elliptic curves. Their certificates are signed by a dabao that
+runs [dabao-ca](../dabao-ca), whose LMS trees are certified by an offline ML-DSA-87 root. They
+are made, and provisioned, with `tools/fido-attestation-ca`:
+
+```
+fido-attestation-ca root --root root --cn "Example FIDO Root" --org "Example" --country NL
+fido-attestation-ca configure-ca --org "Example" --country NL --aaguid <AAGUID> \
+    --ca-issuers https://pki.example.com/fido/intermediates.p7c
+fido-attestation-ca certify-ca --root root --out intermediates.p7c
+fido-attestation-ca issue --aaguid <AAGUID> --out batch-1
+fido-attestation-ca issue --aaguid <AAGUID> --out device-0001
+fido-attestation-ca provision --batch batch-1 --enterprise device-0001
+```
+
+A registration carries only the attestation certificate. Relying parties get the intermediate it
+names by its authority key identifier from the bundle at its AIA URL, which is where to serve
+`intermediates.p7c`, and trust `root/root.der`.
+
+- **Batch attestation** signs every registration. Program the same batch key into every device
+  of a batch; FIDO's privacy guidance is a batch of at least 100,000 devices.
+- **Enterprise attestation** identifies the device, so it gets a key of its own. It is only used
+  for the relying parties listed in `DABAO_FIDO_ENTERPRISE_RP_IDS` when the image is built:
+
+  ```
+  DABAO_FIDO_ENTERPRISE_RP_IDS=example.com,login.example.org cargo xtask dabao dabao-fido
+  ```
+
+  It also has to be enabled once with `fido-attestation-ca enable-enterprise` (or
+  `fido2-token -S -a` once a PIN is set). Browsers only ask for it on relying parties that their
+  enterprise policy lists, such as Chrome's `SecurityKeyPermitAttestation`. A relying party that
+  gets none falls back to batch attestation.
+
+Provisioning needs a touch and sets the AAGUID from the certificates. Neither an attestation nor,
+once one is programmed, the AAGUID is ever overwritten, and a CTAP reset keeps both.
+
+A response carries the 2,420-byte signature and a certificate of about 3.3 KB, and has to fit in
+the 7,609 bytes of a CTAP HID message. That leaves room for ES256, EdDSA and ML-DSA-44
+credentials; ML-DSA-65 credentials fall back to self-attestation. U2F needs an ECDSA batch
+attestation, which is not provisioned this way, so U2F registration fails.
+
+`fido-attestation-ca register --rp example.com [--enterprise] --root root/root.der
+--intermediates intermediates.p7c` registers a credential and verifies its attestation.
+
 ## Limitations
 
-- There is no batch attestation certificate; new credentials are self-attested.
 - A CANCEL from the host is not noticed while waiting for a touch; the request runs until it
   times out.
 - Updates that span several keys, such as setting a PIN, are not atomic over a power loss.

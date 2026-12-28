@@ -63,6 +63,8 @@ members = [
   "services/root-keys",
   "services/jtag",
   "tools/wycheproof-import",
+  "tools/fido-attestation-ca",
+  "libs/fido-attestation",
   "services/pddb",
   "services/net",
   "services/dns",
