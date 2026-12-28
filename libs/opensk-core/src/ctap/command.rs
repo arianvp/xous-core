@@ -568,6 +568,13 @@ impl TryFrom<cbor::Value> for AuthenticatorCredentialManagementParameters {
 pub struct AuthenticatorVendorConfigureParameters {
     pub lockdown: bool,
     pub attestation_material: Option<AuthenticatorAttestationMaterial>,
+    /// ML-DSA-44 batch attestation, with the key generation seed as private key.
+    pub ml_dsa_batch_attestation_material: Option<AuthenticatorAttestationMaterial>,
+    /// ML-DSA-44 enterprise attestation, with the key generation seed as private key.
+    pub ml_dsa_enterprise_attestation_material: Option<AuthenticatorAttestationMaterial>,
+    /// The AAGUID, which can only change while no attestation is programmed, as attestation
+    /// certificates contain it.
+    pub aaguid: Option<[u8; key_material::AAGUID_LENGTH]>,
 }
 
 impl TryFrom<cbor::Value> for AuthenticatorVendorConfigureParameters {
@@ -578,15 +585,36 @@ impl TryFrom<cbor::Value> for AuthenticatorVendorConfigureParameters {
             let {
                 0x01 => lockdown,
                 0x02 => attestation_material,
+                0x03 => ml_dsa_batch_attestation_material,
+                0x04 => ml_dsa_enterprise_attestation_material,
+                0x05 => aaguid,
             } = extract_map(cbor_value)?;
         }
         let lockdown = lockdown.map_or(Ok(false), extract_bool)?;
         let attestation_material = attestation_material
             .map(AuthenticatorAttestationMaterial::try_from)
             .transpose()?;
+        let ml_dsa_batch_attestation_material = ml_dsa_batch_attestation_material
+            .map(AuthenticatorAttestationMaterial::try_from)
+            .transpose()?;
+        let ml_dsa_enterprise_attestation_material = ml_dsa_enterprise_attestation_material
+            .map(AuthenticatorAttestationMaterial::try_from)
+            .transpose()?;
+        let aaguid = aaguid
+            .map(|aaguid| {
+                let aaguid = extract_byte_string(aaguid)?;
+                if aaguid.len() != key_material::AAGUID_LENGTH {
+                    return Err(Ctap2StatusCode::CTAP1_ERR_INVALID_PARAMETER);
+                }
+                Ok(*array_ref!(aaguid, 0, key_material::AAGUID_LENGTH))
+            })
+            .transpose()?;
         Ok(AuthenticatorVendorConfigureParameters {
             lockdown,
             attestation_material,
+            ml_dsa_batch_attestation_material,
+            ml_dsa_enterprise_attestation_material,
+            aaguid,
         })
     }
 }
@@ -990,7 +1018,10 @@ mod test {
             Ok(Command::AuthenticatorVendorConfigure(
                 AuthenticatorVendorConfigureParameters {
                     lockdown: true,
-                    attestation_material: None
+                    attestation_material: None,
+                    ml_dsa_batch_attestation_material: None,
+                    ml_dsa_enterprise_attestation_material: None,
+                    aaguid: None,
                 }
             ))
         );
@@ -1051,6 +1082,9 @@ mod test {
                     certificate: dummy_cert.to_vec(),
                     private_key: dummy_pkey
                 }),
+                ml_dsa_batch_attestation_material: None,
+                ml_dsa_enterprise_attestation_material: None,
+                aaguid: None,
             })
         );
     }

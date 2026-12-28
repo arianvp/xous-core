@@ -68,6 +68,9 @@ make_partition! {
     /// The aaguid.
     AAGUID = 3;
 
+    /// Reserved for the ML-DSA attestations of the attestation store implementation.
+    _RESERVED_ML_DSA_ATTESTATION_STORE = 4..16;
+
     // This is the persistent key limit:
     // - When adding a (persistent) key above this message, make sure its value is smaller than
     //   NUM_PERSISTENT_KEYS.

@@ -91,7 +91,6 @@ pub trait Customization {
     ///
     /// # Invariant
     ///
-    /// - Enterprise and batch attestation can not both be active.
     /// - If the mode is VendorFacilitated, enterprise_attestation_mode() must be non-empty.
     ///
     /// For privacy reasons, it is disabled by default. You can choose between:
@@ -107,16 +106,10 @@ pub trait Customization {
     /// trusts the platform to filter requests.
     ///
     /// To enable the feature, send the subcommand enableEnterpriseAttestation in
-    /// AuthenticatorConfig. An enterprise might want to customize the type of
-    /// attestation that is used. OpenSK defaults to batch attestation. Configuring
-    /// individual certificates then makes authenticators identifiable.
-    ///
-    /// OpenSK prevents activating batch and enterprise attestation together. The
-    /// current implementation uses the same key material at the moment, and these
-    /// two modes have conflicting privacy guarantees.
-    /// If you implement your own enterprise attestation mechanism, and you want
-    /// batch attestation at the same time, proceed carefully and remove the
-    /// assertion.
+    /// AuthenticatorConfig. Enterprise attestation signs with the enterprise attestation of the
+    /// attestation store, which may identify the individual authenticator, and is kept apart from
+    /// the batch attestation. Without an enterprise attestation, the authenticator falls back to
+    /// batch attestation if enabled, or to self-attestation.
     fn enterprise_attestation_mode(&self) -> Option<EnterpriseAttestationMode>;
 
     /// Lists relying party IDs that can perform enterprise attestation.
@@ -152,10 +145,6 @@ pub trait Customization {
     fn max_pin_retries(&self) -> u8;
 
     /// Enables or disables basic attestation for FIDO2.
-    ///
-    /// # Invariant
-    ///
-    /// - Enterprise and batch attestation can not both be active (see above).
     ///
     /// The basic attestation uses the signing key configured with a vendor command
     /// as a batch key. If you turn batch attestation on, be aware that it is your
@@ -379,15 +368,6 @@ pub fn is_valid(customization: &impl Customization) -> bool {
 
     // Default min pin length must be between 4 and 63.
     if customization.default_min_pin_length() < 4 || customization.default_min_pin_length() > 63 {
-        return false;
-    }
-
-    // OpenSK prevents activating batch and enterprise attestation together. The
-    // current implementation uses the same key material at the moment, and these
-    // two modes have conflicting privacy guarantees.
-    if customization.use_batch_attestation()
-        && customization.enterprise_attestation_mode().is_some()
-    {
         return false;
     }
 
