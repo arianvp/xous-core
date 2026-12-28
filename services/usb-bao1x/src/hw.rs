@@ -452,8 +452,13 @@ pub(crate) fn composite_handler(_irq_no: usize, arg: *mut usize) {
                 // and the VecDequeue structure lays the ground work to extend this to something
                 // more flexible if we decide we need to handle multiple Tx queued events in a single
                 // IRQ trigger.
-                while let Some(u2f_msg) = usb.fido_tx_queue.borrow_mut().pop_front() {
-                    u2f.write_report(&u2f_msg).ok();
+                // A report the endpoint has no room for stays queued; the sender retries it.
+                loop {
+                    let Some(u2f_msg) = usb.fido_tx_queue.borrow_mut().pop_front() else { break };
+                    if let Err(UsbHidError::WouldBlock) = u2f.write_report(&u2f_msg) {
+                        usb.fido_tx_queue.borrow_mut().push_front(u2f_msg);
+                        break;
+                    }
                 }
                 usb.irq_serviced.store(true, Ordering::SeqCst);
             }
