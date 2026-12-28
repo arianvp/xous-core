@@ -24,7 +24,7 @@ use crate::clock::ClockInt;
 use crate::env::Env;
 use customization::TestCustomization;
 use std::time::Duration;
-use persistent_store::{BufferOptions, BufferStorage, Store};
+use crate::api::kv_store::MemoryStore;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use ctap_crypto::rng256::Rng256;
@@ -35,7 +35,7 @@ mod upgrade_storage;
 pub struct TestEnv {
     rng: TestRng256,
     user_presence: TestUserPresence,
-    store: Store<BufferStorage>,
+    store: MemoryStore,
     upgrade_storage: Option<BufferUpgradeStorage>,
     customization: TestCustomization,
 }
@@ -70,21 +70,6 @@ impl core::fmt::Write for TestWrite {
     }
 }
 
-fn new_storage() -> BufferStorage {
-    // Use the Nordic configuration.
-    const PAGE_SIZE: usize = 0x1000;
-    const NUM_PAGES: usize = 20;
-    let store = vec![0xff; NUM_PAGES * PAGE_SIZE].into_boxed_slice();
-    let options = BufferOptions {
-        word_size: 4,
-        page_size: PAGE_SIZE,
-        max_word_writes: 2,
-        max_page_erases: 10000,
-        strict_mode: true,
-    };
-    BufferStorage::new(store, options)
-}
-
 impl HidConnection for TestEnv {
     fn send_and_maybe_recv(
         &mut self,
@@ -104,8 +89,7 @@ impl TestEnv {
         let user_presence = TestUserPresence {
             check: Box::new(|| Ok(())),
         };
-        let storage = new_storage();
-        let store = Store::new(storage).ok().unwrap();
+        let store = MemoryStore::default();
         let upgrade_storage = Some(BufferUpgradeStorage::new().unwrap());
         let customization = DEFAULT_CUSTOMIZATION.into();
         TestEnv {
@@ -164,7 +148,7 @@ impl AttestationStore for TestEnv {
 impl Env for TestEnv {
     type Rng = TestRng256;
     type UserPresence = TestUserPresence;
-    type Storage = BufferStorage;
+    type Store = MemoryStore;
     type KeyStore = Self;
     type AttestationStore = Self;
     type UpgradeStorage = BufferUpgradeStorage;
@@ -181,7 +165,7 @@ impl Env for TestEnv {
         &mut self.user_presence
     }
 
-    fn store(&mut self) -> &mut Store<Self::Storage> {
+    fn store(&mut self) -> &mut MemoryStore {
         &mut self.store
     }
 

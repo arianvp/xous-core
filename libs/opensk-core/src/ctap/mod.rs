@@ -19,6 +19,7 @@ pub mod command;
 mod config_command;
 mod credential_id;
 mod credential_management;
+mod fragment;
 #[cfg(feature="vault-testing")]
 pub mod crypto_wrapper;
 #[cfg(not(feature="vault-testing"))]

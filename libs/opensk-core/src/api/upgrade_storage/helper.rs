@@ -19,7 +19,7 @@
 
 use std::vec::Vec;
 use core::iter::Iterator;
-use persistent_store::{StorageError, StorageResult};
+use super::{StorageError, StorageResult};
 
 /// Reads a slice from a list of slices.
 ///

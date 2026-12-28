@@ -16,7 +16,7 @@
 use crate::api::upgrade_storage::helper::ModRange;
 use crate::api::upgrade_storage::UpgradeStorage;
 use std::boxed::Box;
-use persistent_store::{StorageError, StorageResult};
+use crate::api::upgrade_storage::{StorageError, StorageResult};
 
 const PARTITION_LENGTH: usize = 0x41000;
 const METADATA_LENGTH: usize = 0x1000;

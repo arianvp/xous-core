@@ -13,7 +13,6 @@ subtle = { version = "2.5.0", features = ["core_hint_black_box"] }
 locales = { path = "../../locales" }
 ctap-crypto = { path = "../../apps-baosec/vault2/libraries/crypto", package = "ctap-crypto-vault2" }
 cbor = { path = "../../apps-baosec/vault2/libraries/cbor", package = "cbor-vault2" }
-persistent_store = { path = "../../apps/vault/libraries/persistent_store" }
 ed25519-compact = { version = "1", default-features = false, optional = true }
 ml-dsa = { version = "0.1.3", default-features = false, features = [
     "alloc",
@@ -24,7 +23,7 @@ ml-dsa = { version = "0.1.3", default-features = false, features = [
 enum-iterator = "0.6.0"
 
 [features]
-board-baosec = ["persistent_store/board-baosec", "ctap-crypto/board-baosec"]
+board-baosec = ["ctap-crypto/board-baosec"]
 hosted-baosec = ["ctap-crypto/hosted-baosec"]
 
 with_ctap1 = ["ctap-crypto/with_ctap1"]

@@ -14,7 +14,20 @@
 // limitations under the License.
 
 use std::vec::Vec;
-use persistent_store::StorageResult;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StorageError {
+    /// Arguments are not correctly aligned.
+    NotAligned,
+
+    /// Arguments are out of bounds.
+    OutOfBounds,
+
+    /// Implementation-specific error.
+    CustomError,
+}
+
+pub type StorageResult<T> = Result<T, StorageError>;
 
 pub(crate) mod helper;
 
