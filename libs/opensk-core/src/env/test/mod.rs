@@ -19,14 +19,13 @@ use crate::api::connection::{HidConnection, SendOrRecvResult, SendOrRecvStatus};
 use crate::api::customization::DEFAULT_CUSTOMIZATION;
 use crate::api::firmware_protection::FirmwareProtection;
 use crate::api::user_presence::{UserPresence, UserPresenceResult};
+#[cfg(feature = "ca")]
+use fido_attestation::authority::CertificateAuthority;
 use crate::api::{attestation_store, key_store};
-use crate::clock::ClockInt;
 use crate::env::Env;
 use customization::TestCustomization;
 use std::time::Duration;
 use crate::api::kv_store::MemoryStore;
-use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
 use ctap_crypto::rng256::Rng256;
 
 pub mod customization;
@@ -38,22 +37,35 @@ pub struct TestEnv {
     store: MemoryStore,
     upgrade_storage: Option<BufferUpgradeStorage>,
     customization: TestCustomization,
+    #[cfg(feature = "ca")]
+    certificate_authority: Option<Box<dyn CertificateAuthority>>,
 }
 
+/// A deterministic generator (SplitMix64), for tests only.
 pub struct TestRng256 {
-    rng: StdRng,
+    state: u64,
 }
 
 impl TestRng256 {
     pub fn seed_from_u64(&mut self, state: u64) {
-        self.rng = StdRng::seed_from_u64(state);
+        self.state = state;
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
     }
 }
 
 impl Rng256 for TestRng256 {
     fn gen_uniform_u8x32(&mut self) -> [u8; 32] {
-        let mut result = [Default::default(); 32];
-        self.rng.fill(&mut result);
+        let mut result = [0; 32];
+        for chunk in result.chunks_mut(8) {
+            chunk.copy_from_slice(&self.next_u64().to_le_bytes());
+        }
         result
     }
 }
@@ -83,9 +95,7 @@ impl HidConnection for TestEnv {
 
 impl TestEnv {
     pub fn new() -> Self {
-        let rng = TestRng256 {
-            rng: StdRng::seed_from_u64(0),
-        };
+        let rng = TestRng256 { state: 0 };
         let user_presence = TestUserPresence {
             check: Box::new(|| Ok(())),
         };
@@ -98,7 +108,19 @@ impl TestEnv {
             store,
             upgrade_storage,
             customization,
+            #[cfg(feature = "ca")]
+            certificate_authority: None,
         }
+    }
+
+    /// Runs the vendor commands of `ctap::ca` on `certificate_authority`.
+    #[cfg(feature = "ca")]
+    pub fn set_certificate_authority(&mut self, certificate_authority: Box<dyn CertificateAuthority>) {
+        self.certificate_authority = Some(certificate_authority);
+    }
+
+    pub fn user_presence_mut(&mut self) -> &mut TestUserPresence {
+        &mut self.user_presence
     }
 
     pub fn disable_upgrade_storage(&mut self) {
@@ -118,6 +140,32 @@ impl TestUserPresence {
     pub fn set(&mut self, check: impl Fn() -> UserPresenceResult + 'static) {
         self.check = Box::new(check);
     }
+}
+
+impl UserPresence for TestUserPresence {
+    fn check_init(&mut self) {}
+
+    #[cfg(feature = "xous")]
+    fn wait_with_timeout(&mut self, _timeout: Duration, _reason: Option<String>, _cid: [u8; 4]) -> UserPresenceResult {
+        (self.check)()
+    }
+
+    #[cfg(feature = "xous")]
+    fn recently_requested(&mut self) -> bool {
+        false
+    }
+
+    #[cfg(not(feature = "xous"))]
+    fn wait_with_timeout(&mut self, _timeout: Duration) -> UserPresenceResult {
+        (self.check)()
+    }
+
+    #[cfg(feature = "xous")]
+    fn poll_approval_ctap1(&mut self, _reason: String, _app_id: [u8; 32]) -> bool {
+        (self.check)().is_ok()
+    }
+
+    fn check_complete(&mut self) {}
 }
 
 impl FirmwareProtection for TestEnv {
@@ -142,6 +190,21 @@ impl AttestationStore for TestEnv {
         attestation: Option<&attestation_store::Attestation>,
     ) -> Result<(), attestation_store::Error> {
         attestation_store::helper_set(self, attestation)
+    }
+
+    fn get_ml_dsa(
+        &mut self,
+        id: &attestation_store::Id,
+    ) -> Result<Option<attestation_store::MlDsaAttestation>, attestation_store::Error> {
+        attestation_store::ml_dsa_helper_get(self, id)
+    }
+
+    fn set_ml_dsa(
+        &mut self,
+        id: &attestation_store::Id,
+        attestation: Option<&attestation_store::MlDsaAttestation>,
+    ) -> Result<(), attestation_store::Error> {
+        attestation_store::ml_dsa_helper_set(self, id, attestation)
     }
 }
 
@@ -200,5 +263,13 @@ impl Env for TestEnv {
     #[cfg(feature = "vendor_hid")]
     fn vendor_hid_connection(&mut self) -> &mut Self::HidConnection {
         self
+    }
+
+    #[cfg(feature = "ca")]
+    fn certificate_authority(&mut self) -> Option<&mut dyn CertificateAuthority> {
+        match &mut self.certificate_authority {
+            Some(certificate_authority) => Some(&mut **certificate_authority),
+            None => None,
+        }
     }
 }

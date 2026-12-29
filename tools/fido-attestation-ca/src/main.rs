@@ -17,7 +17,7 @@ use ml_dsa::{MlDsa44, SigningKey};
 
 use crate::attest::{Attestation, ES256, EDDSA, ML_DSA_44, ML_DSA_65};
 use crate::cbor::{encode, get, int, map};
-use crate::ctaphid::Device;
+use crate::ctaphid::{Ctap, Device};
 use crate::root::Root;
 use fido_attestation::cert::{self, Certificate, Name, Time};
 use fido_attestation::Result;
@@ -149,6 +149,11 @@ fn print_trees(trees: &[Tree], leaves: u64) {
     }
 }
 
+/// Sends `command` with `parameters` to `device`, and decodes the CBOR response.
+fn call(device: &mut impl Ctap, command: u8, parameters: &Value) -> Result<Value> {
+    Ok(ciborium::from_reader(&device.cbor(command, &encode(parameters))?[..])?)
+}
+
 fn configure_ca(args: &mut Args) -> Result<()> {
     let organization = args.required("--org")?;
     let country = args.required("--country")?;
@@ -159,26 +164,41 @@ fn configure_ca(args: &mut Args) -> Result<()> {
     let ca_issuers = args.option("--ca-issuers");
     let device = args.option("--ca-device");
     args.finish()?;
-    if aaguids.is_empty() {
+    let request = CaRequest { country, organization, ca_common_name, common_name, aaguids, tree_count, ca_issuers };
+    let mut device = Device::open_ca(device.as_deref(), false)?;
+    println!("touch the key to make it a CA; it then generates {tree_count} trees");
+    let (trees, leaves) = configure(&mut device, request)?;
+    print_trees(&trees, leaves);
+    Ok(())
+}
+
+/// What configure-ca asks a CA to be.
+struct CaRequest {
+    country: String,
+    organization: String,
+    ca_common_name: String,
+    common_name: String,
+    aaguids: Vec<[u8; 16]>,
+    tree_count: u64,
+    ca_issuers: Option<String>,
+}
+
+fn configure(ca: &mut impl Ctap, request: CaRequest) -> Result<(Vec<Tree>, u64)> {
+    if request.aaguids.is_empty() {
         return Err("pass at least one --aaguid".into());
     }
     let mut parameters = vec![
-        (int(1), Value::Text(country)),
-        (int(2), Value::Text(organization)),
-        (int(3), Value::Text(ca_common_name)),
-        (int(4), Value::Text(common_name)),
-        (int(5), Value::Array(aaguids.iter().map(|aaguid| Value::Bytes(aaguid.to_vec())).collect())),
-        (int(6), Value::Integer(tree_count.into())),
+        (int(1), Value::Text(request.country)),
+        (int(2), Value::Text(request.organization)),
+        (int(3), Value::Text(request.ca_common_name)),
+        (int(4), Value::Text(request.common_name)),
+        (int(5), Value::Array(request.aaguids.iter().map(|aaguid| Value::Bytes(aaguid.to_vec())).collect())),
+        (int(6), Value::Integer(request.tree_count.into())),
     ];
-    if let Some(url) = ca_issuers {
+    if let Some(url) = request.ca_issuers {
         parameters.push((int(7), Value::Text(url)));
     }
-    let mut device = Device::open_ca(device.as_deref(), false)?;
-    println!("touch the key to make it a CA; it then generates {tree_count} trees");
-    let response: Value = ciborium::from_reader(&device.cbor(CA_CONFIGURE, &encode(&map(parameters)))?[..])?;
-    let (trees, leaves) = trees(&response)?;
-    print_trees(&trees, leaves);
-    Ok(())
+    trees(&call(ca, CA_CONFIGURE, &map(parameters))?)
 }
 
 fn certify_ca(args: &mut Args) -> Result<()> {
@@ -187,16 +207,22 @@ fn certify_ca(args: &mut Args) -> Result<()> {
     let device = args.option("--ca-device");
     args.finish()?;
     let mut device = Device::open_ca(device.as_deref(), true)?;
-    let response: Value = ciborium::from_reader(&device.cbor(ctaphid::CA_INFO, &[])?[..])?;
+    let (bundle, trees, leaves) = certify(&mut device, &root)?;
+    fs::write(&out, bundle)?;
+    print_trees(&trees, leaves);
+    println!("wrote {} intermediates to {}", trees.len(), out.display());
+    Ok(())
+}
+
+/// Has `root` certify the trees of `ca`, and returns the bundle of the intermediates.
+fn certify(ca: &mut impl Ctap, root: &Root) -> Result<(Vec<u8>, Vec<Tree>, u64)> {
+    let response = call(ca, ctaphid::CA_INFO, &map(vec![]))?;
     if get(&response, 1).and_then(Value::as_bool) != Some(true) {
-        return Err("the CA chip is not configured; run configure-ca".into());
+        return Err("the CA is not configured; run configure-ca".into());
     }
     let (trees, leaves) = trees(&response)?;
     let intermediates = trees.iter().map(|tree| root.certify(&tree.subject, &tree.public_key)).collect::<Result<Vec<_>>>()?;
-    fs::write(&out, bundle::encode(&intermediates))?;
-    print_trees(&trees, leaves);
-    println!("wrote {} intermediates to {}", intermediates.len(), out.display());
-    Ok(())
+    Ok((bundle::encode(&intermediates), trees, leaves))
 }
 
 fn new_batch(args: &mut Args) -> Result<()> {
@@ -208,48 +234,43 @@ fn new_batch(args: &mut Args) -> Result<()> {
         return Err(format!("{} exists", out.display()).into());
     }
     let mut device = Device::open_ca(device.as_deref(), true)?;
-    let parameters = map(vec![(int(1), Value::Bytes(aaguid.to_vec())), (int(2), Value::Integer(unix_now().into()))]);
-    let response: Value = ciborium::from_reader(&device.cbor(CA_NEW_BATCH, &encode(&parameters))?[..])?;
-    let certificate = get(&response, 1).and_then(Value::as_bytes).ok_or("no certificate")?;
-    if Certificate::parse(certificate)?.aaguid != Some(&aaguid[..]) {
-        return Err("the CA chip certified another AAGUID".into());
-    }
-    fs::write(&out, certificate)?;
-    println!("wrote the certificate of a new batch key to {}; the key stays on the CA chip", out.display());
+    fs::write(&out, request_batch(&mut device, aaguid, unix_now())?)?;
+    println!("wrote the certificate of a new batch key to {}; the key stays on the CA", out.display());
     Ok(())
 }
 
-/// Has the CA chip, which `send` sends commands to, certify the enterprise attestation key
-/// `public_key` of an authenticator.
-fn certify_enterprise(
-    mut send: impl FnMut(u8, &Value) -> Result<Value>,
-    public_key: &[u8],
-    aaguid: [u8; 16],
-    not_before: u64,
-) -> Result<Vec<u8>> {
-    let response = send(
-        CA_ISSUE,
-        &map(vec![
-            (int(1), Value::Bytes(public_key.to_vec())),
-            (int(2), Value::Bytes(aaguid.to_vec())),
-            (int(3), Value::Integer(not_before.into())),
-        ]),
-    )?;
+/// Has `ca` generate a batch key, and returns its certificate.
+fn request_batch(ca: &mut impl Ctap, aaguid: [u8; 16], not_before: u64) -> Result<Vec<u8>> {
+    let parameters = map(vec![(int(1), Value::Bytes(aaguid.to_vec())), (int(2), Value::Integer(not_before.into()))]);
+    let response = call(ca, CA_NEW_BATCH, &parameters)?;
     let certificate = get(&response, 1).and_then(Value::as_bytes).ok_or("no certificate")?.clone();
-    let parsed = Certificate::parse(&certificate)?;
-    if parsed.public_key != public_key || parsed.aaguid != Some(&aaguid[..]) {
-        return Err("the CA chip certified another key or AAGUID".into());
+    if Certificate::parse(&certificate)?.aaguid != Some(&aaguid[..]) {
+        return Err("the CA certified another AAGUID".into());
     }
     Ok(certificate)
 }
 
-/// Has the CA chip, which `send` sends commands to, encrypt the key of `batch` to the
-/// authenticator with `encapsulation_key`. Returns the delivery for VendorConfigure.
-fn deliver_batch(mut send: impl FnMut(u8, &Value) -> Result<Value>, encapsulation_key: &[u8], batch: &[u8]) -> Result<Value> {
-    let response = send(
-        CA_DELIVER,
-        &map(vec![(int(1), Value::Bytes(encapsulation_key.to_vec())), (int(2), Value::Bytes(batch.to_vec()))]),
-    )?;
+/// Has `ca` certify the enterprise attestation key `public_key` of an authenticator.
+fn certify_enterprise(ca: &mut impl Ctap, public_key: &[u8], aaguid: [u8; 16], not_before: u64) -> Result<Vec<u8>> {
+    let parameters = map(vec![
+        (int(1), Value::Bytes(public_key.to_vec())),
+        (int(2), Value::Bytes(aaguid.to_vec())),
+        (int(3), Value::Integer(not_before.into())),
+    ]);
+    let response = call(ca, CA_ISSUE, &parameters)?;
+    let certificate = get(&response, 1).and_then(Value::as_bytes).ok_or("no certificate")?.clone();
+    let parsed = Certificate::parse(&certificate)?;
+    if parsed.public_key != public_key || parsed.aaguid != Some(&aaguid[..]) {
+        return Err("the CA certified another key or AAGUID".into());
+    }
+    Ok(certificate)
+}
+
+/// Has `ca` encrypt the key of `batch` to the authenticator with `encapsulation_key`. Returns the
+/// delivery for VendorConfigure.
+fn deliver_batch(ca: &mut impl Ctap, encapsulation_key: &[u8], batch: &[u8]) -> Result<Value> {
+    let parameters = map(vec![(int(1), Value::Bytes(encapsulation_key.to_vec())), (int(2), Value::Bytes(batch.to_vec()))]);
+    let response = call(ca, CA_DELIVER, &parameters)?;
     let field = |key| get(&response, key).and_then(Value::as_bytes).cloned().ok_or("malformed delivery");
     Ok(map(vec![
         (int(1), Value::Bytes(batch.to_vec())),
@@ -269,7 +290,25 @@ fn provision(args: &mut Args) -> Result<()> {
     let device = args.option("--device");
     let ca_device = args.option("--ca-device");
     args.finish()?;
-    let batch_aaguid = match &batch {
+    let mut authenticator = Device::open(device.as_deref())?;
+    let mut ca = Device::open_ca(ca_device.as_deref(), true)?;
+    let (batch, enterprise) = provision_with(&mut authenticator, &mut ca, batch.as_deref(), enterprise, aaguid)?;
+    println!("ML-DSA-44 batch attestation:      {}", yes_no(batch));
+    println!("ML-DSA-44 enterprise attestation: {}", yes_no(enterprise));
+    println!("A programmed attestation, or the AAGUID once one is, is never overwritten.");
+    Ok(())
+}
+
+/// Provisions `authenticator` with the batch key of the certificate `batch` and, if `enterprise`,
+/// an enterprise certificate, both from `ca`. Returns whether the authenticator has each.
+fn provision_with(
+    authenticator: &mut impl Ctap,
+    ca: &mut impl Ctap,
+    batch: Option<&[u8]>,
+    enterprise: bool,
+    aaguid: Option<[u8; 16]>,
+) -> Result<(bool, bool)> {
+    let batch_aaguid = match batch {
         Some(batch) => {
             let aaguid = Certificate::parse(batch)?.aaguid.ok_or("the batch certificate has no AAGUID")?;
             Some(<[u8; 16]>::try_from(aaguid).map_err(|_| "the AAGUID is not 16 bytes")?)
@@ -284,41 +323,37 @@ fn provision(args: &mut Args) -> Result<()> {
         return Err("pass --batch, --enterprise or both".into());
     }
 
-    let mut authenticator = Device::open(device.as_deref())?;
-    let mut ca = Device::open_ca(ca_device.as_deref(), true)?;
-    let mut send = |command: u8, parameters: &Value| -> Result<Value> {
-        Ok(ciborium::from_reader(&ca.cbor(command, &encode(parameters))?[..])?)
-    };
-    let mut configure = |parameters: Vec<(Value, Value)>| -> Result<Value> {
-        Ok(ciborium::from_reader(&authenticator.cbor(CTAP_VENDOR_CONFIGURE, &encode(&map(parameters)))?[..])?)
-    };
-    let keys = configure(vec![(int(6), Value::Bool(true))])?;
+    let keys = call(authenticator, CTAP_VENDOR_CONFIGURE, &map(vec![(int(6), Value::Bool(true))]))?;
     let key = |k| get(&keys, k).and_then(Value::as_bytes).cloned().ok_or("the authenticator gave no device keys");
     let (encapsulation_key, enterprise_public_key) = (key(5)?, key(6)?);
 
     let mut response = None;
-    if let Some(batch) = &batch {
-        let delivery = deliver_batch(&mut send, &encapsulation_key, batch)?;
-        response = Some(configure(vec![(int(5), Value::Bytes(aaguid.to_vec())), (int(7), delivery)])?);
+    if let Some(batch) = batch {
+        let delivery = deliver_batch(ca, &encapsulation_key, batch)?;
+        let parameters = map(vec![(int(5), Value::Bytes(aaguid.to_vec())), (int(7), delivery)]);
+        response = Some(call(authenticator, CTAP_VENDOR_CONFIGURE, &parameters)?);
     }
     if enterprise {
-        let certificate = certify_enterprise(&mut send, &enterprise_public_key, aaguid, unix_now())?;
-        response = Some(configure(vec![(int(5), Value::Bytes(aaguid.to_vec())), (int(8), Value::Bytes(certificate))])?);
+        let certificate = certify_enterprise(ca, &enterprise_public_key, aaguid, unix_now())?;
+        let parameters = map(vec![(int(5), Value::Bytes(aaguid.to_vec())), (int(8), Value::Bytes(certificate))]);
+        response = Some(call(authenticator, CTAP_VENDOR_CONFIGURE, &parameters)?);
     }
     let response = response.expect("something was provisioned");
     let programmed = |key| get(&response, key).and_then(Value::as_bool).unwrap_or(false);
-    println!("ML-DSA-44 batch attestation:      {}", yes_no(programmed(3)));
-    println!("ML-DSA-44 enterprise attestation: {}", yes_no(programmed(4)));
-    println!("A programmed attestation, or the AAGUID once one is, is never overwritten.");
-    Ok(())
+    Ok((programmed(3), programmed(4)))
 }
 
 fn enable_enterprise(args: &mut Args) -> Result<()> {
     let device = args.option("--device");
     args.finish()?;
     let mut device = Device::open(device.as_deref())?;
-    device.cbor(CTAP_CONFIG, &encode(&map(vec![(int(1), int(CONFIG_ENABLE_ENTERPRISE_ATTESTATION))])))?;
+    enable_enterprise_on(&mut device)?;
     println!("enterprise attestation enabled");
+    Ok(())
+}
+
+fn enable_enterprise_on(authenticator: &mut impl Ctap) -> Result<()> {
+    authenticator.cbor(CTAP_CONFIG, &encode(&map(vec![(int(1), int(CONFIG_ENABLE_ENTERPRISE_ATTESTATION))])))?;
     Ok(())
 }
 
@@ -339,14 +374,40 @@ fn register(args: &mut Args) -> Result<()> {
     }
     let device = args.option("--device");
     args.finish()?;
+    let mut device = Device::open(device.as_deref())?;
+    let (credential, attestation, length) = register_with(&mut device, &rp_id, enterprise, alg, &roots, &intermediates)?;
+    println!("response: {length} of {CTAP_HID_MAX_MESSAGE} bytes");
+    println!("credential: alg {}, AAGUID {}", credential.alg, hex(&credential.aaguid));
+    match attestation {
+        Attestation::SelfAttestation { verified: true } => println!("attestation: self, signature verified"),
+        Attestation::SelfAttestation { verified: false } => {
+            println!("attestation: self, signature not checked for this algorithm")
+        }
+        Attestation::Certified { enterprise, issuer } => println!(
+            "attestation: {}, ML-DSA-44 signature verified, certified by {issuer} (LMS) under the ML-DSA-87 root",
+            if enterprise { "enterprise" } else { "batch" }
+        ),
+    }
+    Ok(())
+}
 
+/// Registers a credential with `authenticator` and verifies its attestation. Returns the
+/// credential, its attestation, and the length of the response.
+fn register_with(
+    authenticator: &mut impl Ctap,
+    rp_id: &str,
+    enterprise: bool,
+    alg: i64,
+    roots: &[Vec<u8>],
+    intermediates: &[Vec<u8>],
+) -> Result<(attest::AttestedCredential, Attestation, usize)> {
     let mut client_data_hash = [0u8; 32];
     getrandom::fill(&mut client_data_hash)?;
     let mut user_id = [0u8; 16];
     getrandom::fill(&mut user_id)?;
     let mut parameters = vec![
         (int(1), Value::Bytes(client_data_hash.to_vec())),
-        (int(2), map(vec![(Value::Text("id".into()), Value::Text(rp_id.clone()))])),
+        (int(2), map(vec![(Value::Text("id".into()), Value::Text(rp_id.into()))])),
         (
             int(3),
             map(vec![
@@ -365,26 +426,10 @@ fn register(args: &mut Args) -> Result<()> {
     if enterprise {
         parameters.push((int(0x0A), int(ENTERPRISE_ATTESTATION_VENDOR_FACILITATED)));
     }
-    let mut device = Device::open(device.as_deref())?;
-    let response = device.cbor(CTAP_MAKE_CREDENTIAL, &encode(&map(parameters)))?;
-    println!(
-        "response: {} of {CTAP_HID_MAX_MESSAGE} bytes",
-        response.len() + 1
-    );
+    let response = authenticator.cbor(CTAP_MAKE_CREDENTIAL, &encode(&map(parameters)))?;
     let registration = attest::parse_make_credential(&response)?;
-    let (credential, attestation) = attest::verify(&registration, &client_data_hash, &rp_id, &roots, &intermediates)?;
-    println!("credential: alg {}, AAGUID {}", credential.alg, hex(&credential.aaguid));
-    match attestation {
-        Attestation::SelfAttestation { verified: true } => println!("attestation: self, signature verified"),
-        Attestation::SelfAttestation { verified: false } => {
-            println!("attestation: self, signature not checked for this algorithm")
-        }
-        Attestation::Certified { enterprise, issuer } => println!(
-            "attestation: {}, ML-DSA-44 signature verified, certified by {issuer} (LMS) under the ML-DSA-87 root",
-            if enterprise { "enterprise" } else { "batch" }
-        ),
-    }
-    Ok(())
+    let (credential, attestation) = attest::verify(&registration, &client_data_hash, rp_id, roots, intermediates)?;
+    Ok((credential, attestation, response.len() + 1))
 }
 
 fn parse_aaguid(text: &str) -> Result<[u8; 16]> {
@@ -443,6 +488,9 @@ impl Args {
         }
     }
 }
+
+#[cfg(test)]
+mod end_to_end;
 
 #[cfg(test)]
 mod tests {
@@ -504,6 +552,12 @@ mod tests {
         Pki { root, chip, bundle: bundle::encode(&intermediates) }
     }
 
+    impl Ctap for Pki {
+        fn cbor(&mut self, command: u8, parameters: &[u8]) -> Result<Vec<u8>> {
+            Ok(encode(&self.send(command, &ciborium::from_reader(parameters)?)?))
+        }
+    }
+
     impl Pki {
         /// Sends a command to the CA as dabao-fido does.
         fn send(&mut self, command: u8, parameters: &Value) -> Result<Value> {
@@ -528,7 +582,7 @@ mod tests {
             let keys = DeviceKeys::derive(secret);
             let public_key = keys.enterprise_public_key();
             let certificate =
-                certify_enterprise(|c, p| self.send(c, p), &public_key, aaguid, 1_798_502_400).unwrap();
+                certify_enterprise(self, &public_key, aaguid, 1_798_502_400).unwrap();
             (keys.enterprise_seed, certificate)
         }
 
@@ -536,7 +590,7 @@ mod tests {
         /// opensk-core does, and returns its seed and what the host saw.
         fn batch(&mut self, secret: &[u8; 32], batch: &[u8]) -> Result<([u8; 32], Vec<u8>)> {
             let keys = DeviceKeys::derive(secret);
-            let delivery = deliver_batch(|c, p| self.send(c, p), &keys.encapsulation_key(), batch)?;
+            let delivery = deliver_batch(self, &keys.encapsulation_key(), batch)?;
             let field = |key| get(&delivery, key).and_then(Value::as_bytes).unwrap().clone();
             let seed = keys.unwrap(&field(2), &field(3), &field(1))?;
             Ok((seed, encode(&delivery)))
@@ -710,56 +764,12 @@ mod tests {
         assert!(verify(&registration, &pki.roots(), &pki.intermediates()).is_ok());
 
         let other = DeviceKeys::derive(&[6; 32]).encapsulation_key();
-        let delivery = deliver_batch(|c, p| pki.send(c, p), &other, &batch).unwrap();
+        let delivery = deliver_batch(&mut pki, &other, &batch).unwrap();
         let field = |key| get(&delivery, key).and_then(Value::as_bytes).unwrap().clone();
         assert!(DeviceKeys::derive(&[5; 32]).unwrap(&field(2), &field(3), &batch).is_err());
 
         let (_, enterprise) = pki.enterprise(&[5; 32], AAGUID);
         assert!(pki.batch(&[5; 32], &enterprise).is_err());
-    }
-
-    /// The authenticator and its CA decode with opensk-core's CBOR reader, which only takes
-    /// canonical CBOR.
-    #[test]
-    fn requests_are_canonical_cbor() {
-        let canonical = |value: &Value| {
-            let encoded = encode(value);
-            cbor_vault2::reader::read(&encoded).unwrap_or_else(|e| panic!("{e:?} for {value:?}"));
-        };
-        canonical(&map(vec![
-            (int(1), Value::Text("NL".into())),
-            (int(2), Value::Text("Demo".into())),
-            (int(3), Value::Text("Demo CA".into())),
-            (int(4), Value::Text("Demo FIDO Attestation".into())),
-            (int(5), Value::Array(vec![Value::Bytes(AAGUID.to_vec())])),
-            (int(6), Value::Integer(8.into())),
-            (int(7), Value::Text(CA_ISSUERS.into())),
-        ]));
-        canonical(&map(vec![(int(1), Value::Bytes(AAGUID.to_vec())), (int(2), Value::Integer(unix_now().into()))]));
-
-        let mut pki = new_pki("cbor");
-        let batch = pki.chip.new_batch(AAGUID, Time::from_unix(1_798_502_400)).unwrap().certificate;
-        let keys = DeviceKeys::derive(&[5; 32]);
-        let delivery = deliver_batch(
-            |c, p| {
-                canonical(p);
-                pki.send(c, p)
-            },
-            &keys.encapsulation_key(),
-            &batch,
-        )
-        .unwrap();
-        canonical(&map(vec![(int(5), Value::Bytes(AAGUID.to_vec())), (int(7), delivery)]));
-        certify_enterprise(
-            |c, p| {
-                canonical(p);
-                pki.send(c, p)
-            },
-            &keys.enterprise_public_key(),
-            AAGUID,
-            1_798_502_400,
-        )
-        .unwrap();
     }
 
     #[test]
