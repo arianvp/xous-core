@@ -18,6 +18,9 @@ use opensk_core::ctap::hid::{CtapHid, KeepaliveStatus};
 use opensk_core::env::Env;
 use usb_bao1x::RawFidoReport;
 
+use fido_attestation::authority::{CertificateAuthority, State};
+
+use crate::ca::CaPlatform;
 use crate::slot_store::{SLOT_LEN, SlotBackend, SlotStore};
 use crate::touch::TouchSensor;
 
@@ -119,6 +122,7 @@ pub struct DabaoEnv {
     touch: TouchSensor,
     pending_ctap1: Option<PendingCtap1>,
     customization: CustomizationImpl,
+    ca: State<CaPlatform>,
 }
 
 impl DabaoEnv {
@@ -126,6 +130,13 @@ impl DabaoEnv {
         let xns = xous_names::XousNames::new().unwrap();
         let slots = KeystoreSlots { keystore: Keystore::new_key(&xns, "dabao-fido") };
         let store = SlotStore::load(slots).expect("couldn't load the credential store");
+        let ca = State::load(CaPlatform::new(&xns)).unwrap_or_else(|e| {
+            log::error!("couldn't load the attestation CA: {e}");
+            State::Broken
+        });
+        if ca.is_configured() {
+            log::info!("this key is an attestation CA");
+        }
         log::info!(
             "credential store loaded, {} of {} slots free",
             store.free_slots(),
@@ -138,6 +149,7 @@ impl DabaoEnv {
             touch: TouchSensor::start(),
             pending_ctap1: None,
             customization: customization(),
+            ca,
         }
     }
 
@@ -331,5 +343,9 @@ impl Env for DabaoEnv {
 
     fn main_hid_connection(&mut self) -> &mut Self::HidConnection {
         &mut self.connection
+    }
+
+    fn certificate_authority(&mut self) -> Option<&mut dyn CertificateAuthority> {
+        Some(&mut self.ca)
     }
 }

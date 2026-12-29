@@ -69,4 +69,12 @@ pub trait Env {
     /// I/O connection for sending packets implementing vendor extensions to CTAP HID protocol.
     #[cfg(feature = "vendor_hid")]
     fn vendor_hid_connection(&mut self) -> &mut Self::HidConnection;
+
+    /// The attestation CA that the vendor commands of `ctap::ca` run, if the environment has one.
+    #[cfg(feature = "ca")]
+    fn certificate_authority(
+        &mut self,
+    ) -> Option<&mut dyn fido_attestation::authority::CertificateAuthority> {
+        None
+    }
 }

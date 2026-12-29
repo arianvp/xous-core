@@ -53,6 +53,8 @@ pub enum Command {
     AuthenticatorVendorConfigure(AuthenticatorVendorConfigureParameters),
     AuthenticatorVendorUpgrade(AuthenticatorVendorUpgradeParameters),
     AuthenticatorVendorUpgradeInfo,
+    #[cfg(feature = "ca")]
+    AuthenticatorCa(super::ca::CaCommand),
 }
 
 impl Command {
@@ -155,6 +157,10 @@ impl Command {
                 // Parameters are ignored.
                 Ok(Command::AuthenticatorVendorUpgradeInfo)
             }
+            #[cfg(feature = "ca")]
+            super::ca::INFO..=super::ca::DELIVER => Ok(Command::AuthenticatorCa(
+                super::ca::CaCommand::parse(command_value, &bytes[1..])?,
+            )),
             _ => Err(Ctap2StatusCode::CTAP1_ERR_INVALID_COMMAND),
         }
     }

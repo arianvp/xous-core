@@ -1,6 +1,7 @@
 //! A FIDO2 security key for dabao: CTAP2 and U2F over USB HID, with user presence from the touch
 //! pad on BIO pin 1, and credentials in the keystore's application slots.
 
+mod ca;
 mod env;
 mod slot_store;
 mod touch;

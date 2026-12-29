@@ -357,6 +357,110 @@ impl<P: Platform, D: Digest> Authority<P, D> {
     }
 }
 
+/// Why a [`CertificateAuthority`] refused a request.
+#[derive(Debug)]
+pub enum Refusal {
+    NotConfigured,
+    AlreadyConfigured,
+    Failed(Box<dyn std::error::Error + Send + Sync>),
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refusal::NotConfigured => f.write_str("the CA is not configured"),
+            Refusal::AlreadyConfigured => f.write_str("the CA is already configured"),
+            Refusal::Failed(e) => e.fmt(f),
+        }
+    }
+}
+
+impl From<Box<dyn std::error::Error + Send + Sync>> for Refusal {
+    fn from(error: Box<dyn std::error::Error + Send + Sync>) -> Self {
+        Refusal::Failed(error)
+    }
+}
+
+/// A CA as a device runs it, configured or not, for code that does not know its platform.
+pub trait CertificateAuthority {
+    fn is_configured(&self) -> bool;
+    fn trees(&mut self) -> std::result::Result<Vec<Tree>, Refusal>;
+    fn configure(&mut self, config: Config) -> std::result::Result<(), Refusal>;
+    fn issue(&mut self, public_key: &[u8], aaguid: [u8; 16], not_before: Time) -> std::result::Result<Issued, Refusal>;
+    fn new_batch(&mut self, aaguid: [u8; 16], not_before: Time) -> std::result::Result<Issued, Refusal>;
+    fn deliver(
+        &mut self,
+        encapsulation_key: &[u8],
+        certificate: &[u8],
+    ) -> std::result::Result<(Vec<u8>, Vec<u8>), Refusal>;
+}
+
+/// A [`CertificateAuthority`] with SHA-256 trees on platform `P`.
+pub enum State<P> {
+    Unconfigured(P),
+    Configured(Authority<P, sha2::Sha256>),
+    /// Loading or configuring failed, and the CA needs a restart to try again.
+    Broken,
+}
+
+impl<P: Platform> State<P> {
+    pub fn load(platform: P) -> Result<Self> {
+        Ok(match Authority::load(platform)? {
+            Ok(authority) => State::Configured(authority),
+            Err(platform) => State::Unconfigured(platform),
+        })
+    }
+
+    fn authority(&mut self) -> std::result::Result<&mut Authority<P, sha2::Sha256>, Refusal> {
+        match self {
+            State::Configured(authority) => Ok(authority),
+            _ => Err(Refusal::NotConfigured),
+        }
+    }
+}
+
+impl<P: Platform> CertificateAuthority for State<P> {
+    fn is_configured(&self) -> bool {
+        matches!(self, State::Configured(_))
+    }
+
+    fn trees(&mut self) -> std::result::Result<Vec<Tree>, Refusal> {
+        match self {
+            State::Configured(authority) => Ok(authority.trees()?),
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    fn configure(&mut self, config: Config) -> std::result::Result<(), Refusal> {
+        let platform = match std::mem::replace(self, State::Broken) {
+            State::Unconfigured(platform) => platform,
+            other => {
+                let configured = other.is_configured();
+                *self = other;
+                return Err(if configured { Refusal::AlreadyConfigured } else { Refusal::NotConfigured });
+            }
+        };
+        *self = State::Configured(Authority::configure(platform, config)?);
+        Ok(())
+    }
+
+    fn issue(&mut self, public_key: &[u8], aaguid: [u8; 16], not_before: Time) -> std::result::Result<Issued, Refusal> {
+        Ok(self.authority()?.issue(public_key, aaguid, not_before)?)
+    }
+
+    fn new_batch(&mut self, aaguid: [u8; 16], not_before: Time) -> std::result::Result<Issued, Refusal> {
+        Ok(self.authority()?.new_batch(aaguid, not_before)?)
+    }
+
+    fn deliver(
+        &mut self,
+        encapsulation_key: &[u8],
+        certificate: &[u8],
+    ) -> std::result::Result<(Vec<u8>, Vec<u8>), Refusal> {
+        Ok(self.authority()?.deliver(encapsulation_key, certificate)?)
+    }
+}
+
 fn tree_slot(tree: usize) -> usize {
     CONFIG_SLOTS + tree * SLOTS_PER_TREE
 }
@@ -567,6 +671,22 @@ mod tests {
         let mut ca = TestAuthority::load(platform).ok().unwrap().ok().unwrap();
         assert!(ca.issue(&[7; 1312], [0x42; 16], Time::from_unix(0)).is_err());
         assert!(TestAuthority::configure(ca.into_platform(), config(1)).is_err());
+    }
+
+    #[test]
+    fn states_refuse_what_they_cannot_do() {
+        let mut state = State::load(MemoryPlatform::default()).unwrap();
+        assert!(!state.is_configured());
+        assert!(state.trees().unwrap().is_empty());
+        assert!(matches!(state.issue(&[0; 1312], [0x42; 16], Time::from_unix(0)), Err(Refusal::NotConfigured)));
+        state.configure(config(1)).unwrap();
+        assert!(matches!(state.configure(config(1)), Err(Refusal::AlreadyConfigured)));
+        assert_eq!(state.trees().unwrap().len(), 1);
+        assert!(state.new_batch([0x42; 16], Time::from_unix(0)).is_ok());
+
+        let State::Configured(authority) = state else { panic!("not configured") };
+        let state = State::load(authority.into_platform()).unwrap();
+        assert!(state.is_configured());
     }
 
     #[test]
