@@ -461,6 +461,18 @@ pub fn set_aaguid(
     Ok(env.store().insert(key::AAGUID, aaguid)?)
 }
 
+/// The secret the device keys for attestation provisioning are derived from, which is generated
+/// on first use and survives a reset.
+#[cfg(feature = "ml-dsa")]
+pub fn device_secret(env: &mut impl Env) -> Result<[u8; 32], Ctap2StatusCode> {
+    if let Some(secret) = env.store().find(key::DEVICE_SECRET)? {
+        return secret[..].try_into().map_err(|_| Ctap2StatusCode::CTAP2_ERR_VENDOR_INTERNAL_ERROR);
+    }
+    let secret = env.rng().gen_uniform_u8x32();
+    env.store().insert(key::DEVICE_SECRET, &secret)?;
+    Ok(secret)
+}
+
 /// Resets the store as for a CTAP reset.
 ///
 /// In particular persistent entries are not reset.

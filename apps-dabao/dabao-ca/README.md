@@ -38,6 +38,13 @@ authority key identifier of the tree, and the AIA URL where the intermediates ar
 The configuration is written once. Until it is, nothing was signed, so a configuration that was
 interrupted can be done again.
 
+## Batch keys
+
+NEW_BATCH generates an ML-DSA-44 batch key, seals it like the trees, replacing the one before,
+and certifies it with one leaf. The certificate goes to the host; the key never leaves. DELIVER
+encrypts the batch seed to an authenticator's ML-KEM-768 key (`fido_attestation::delivery`), and
+only for the certificate of the batch key it holds, signed by one of its trees. It uses no leaf.
+
 ## Protocol
 
 CTAPHID_CBOR commands, with CBOR maps with integer keys:
@@ -47,6 +54,8 @@ CTAPHID_CBOR commands, with CBOR maps with integer keys:
 | `0x60` INFO | none | `{1: configured, 2: [{1: index, 2: subject, 3: HSS public key, 4: next leaf}], 3: leaves per tree}` |
 | `0x61` CONFIGURE | `{1: country, 2: organization, 3: CA common name, 4: attestation common name, 5: [AAGUID], 6: trees, 7: AIA URL}` | as INFO |
 | `0x62` ISSUE | `{1: ML-DSA-44 public key, 2: AAGUID, 3: start of validity, Unix seconds}` | `{1: certificate, 2: tree, 3: leaf}` |
+| `0x63` NEW_BATCH | `{1: AAGUID, 2: start of validity, Unix seconds}` | as ISSUE, for a batch key the CA generates and keeps |
+| `0x64` DELIVER | `{1: ML-KEM-768 encapsulation key, 2: batch certificate}` | `{1: ML-KEM ciphertext, 2: encrypted batch seed}` |
 
 ## Limitations
 

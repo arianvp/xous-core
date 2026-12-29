@@ -3,6 +3,7 @@
 
 pub mod authority;
 pub mod cert;
+pub mod delivery;
 pub mod der;
 pub mod lms;
 

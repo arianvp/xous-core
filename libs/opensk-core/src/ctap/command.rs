@@ -525,6 +525,33 @@ impl TryFrom<cbor::Value> for AuthenticatorAttestationMaterial {
     }
 }
 
+/// A batch attestation key that a CA encrypted to the device keys (fido_attestation::delivery).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuthenticatorBatchDelivery {
+    pub certificate: Vec<u8>,
+    pub ciphertext: Vec<u8>,
+    pub wrapped_seed: Vec<u8>,
+}
+
+impl TryFrom<cbor::Value> for AuthenticatorBatchDelivery {
+    type Error = Ctap2StatusCode;
+
+    fn try_from(cbor_value: cbor::Value) -> Result<Self, Ctap2StatusCode> {
+        destructure_cbor_map! {
+            let {
+                0x01 => certificate,
+                0x02 => ciphertext,
+                0x03 => wrapped_seed,
+            } = extract_map(cbor_value)?;
+        }
+        Ok(AuthenticatorBatchDelivery {
+            certificate: extract_byte_string(ok_or_missing(certificate)?)?,
+            ciphertext: extract_byte_string(ok_or_missing(ciphertext)?)?,
+            wrapped_seed: extract_byte_string(ok_or_missing(wrapped_seed)?)?,
+        })
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct AuthenticatorCredentialManagementParameters {
     pub sub_command: CredentialManagementSubCommand,
@@ -568,10 +595,13 @@ impl TryFrom<cbor::Value> for AuthenticatorCredentialManagementParameters {
 pub struct AuthenticatorVendorConfigureParameters {
     pub lockdown: bool,
     pub attestation_material: Option<AuthenticatorAttestationMaterial>,
-    /// ML-DSA-44 batch attestation, with the key generation seed as private key.
-    pub ml_dsa_batch_attestation_material: Option<AuthenticatorAttestationMaterial>,
-    /// ML-DSA-44 enterprise attestation, with the key generation seed as private key.
-    pub ml_dsa_enterprise_attestation_material: Option<AuthenticatorAttestationMaterial>,
+    /// Asks for the device keys: the ML-KEM-768 key to deliver a batch attestation key to, and
+    /// the public key of the enterprise attestation key.
+    pub device_keys: bool,
+    /// The ML-DSA-44 batch attestation key, encrypted to the device keys, and its certificate.
+    pub ml_dsa_batch_delivery: Option<AuthenticatorBatchDelivery>,
+    /// The certificate of the ML-DSA-44 enterprise attestation key of the device keys.
+    pub ml_dsa_enterprise_certificate: Option<Vec<u8>>,
     /// The AAGUID, which can only change while no attestation is programmed, as attestation
     /// certificates contain it.
     pub aaguid: Option<[u8; key_material::AAGUID_LENGTH]>,
@@ -585,21 +615,22 @@ impl TryFrom<cbor::Value> for AuthenticatorVendorConfigureParameters {
             let {
                 0x01 => lockdown,
                 0x02 => attestation_material,
-                0x03 => ml_dsa_batch_attestation_material,
-                0x04 => ml_dsa_enterprise_attestation_material,
                 0x05 => aaguid,
+                0x06 => device_keys,
+                0x07 => ml_dsa_batch_delivery,
+                0x08 => ml_dsa_enterprise_certificate,
             } = extract_map(cbor_value)?;
         }
         let lockdown = lockdown.map_or(Ok(false), extract_bool)?;
         let attestation_material = attestation_material
             .map(AuthenticatorAttestationMaterial::try_from)
             .transpose()?;
-        let ml_dsa_batch_attestation_material = ml_dsa_batch_attestation_material
-            .map(AuthenticatorAttestationMaterial::try_from)
+        let device_keys = device_keys.map_or(Ok(false), extract_bool)?;
+        let ml_dsa_batch_delivery = ml_dsa_batch_delivery
+            .map(AuthenticatorBatchDelivery::try_from)
             .transpose()?;
-        let ml_dsa_enterprise_attestation_material = ml_dsa_enterprise_attestation_material
-            .map(AuthenticatorAttestationMaterial::try_from)
-            .transpose()?;
+        let ml_dsa_enterprise_certificate =
+            ml_dsa_enterprise_certificate.map(extract_byte_string).transpose()?;
         let aaguid = aaguid
             .map(|aaguid| {
                 let aaguid = extract_byte_string(aaguid)?;
@@ -612,9 +643,10 @@ impl TryFrom<cbor::Value> for AuthenticatorVendorConfigureParameters {
         Ok(AuthenticatorVendorConfigureParameters {
             lockdown,
             attestation_material,
-            ml_dsa_batch_attestation_material,
-            ml_dsa_enterprise_attestation_material,
             aaguid,
+            device_keys,
+            ml_dsa_batch_delivery,
+            ml_dsa_enterprise_certificate,
         })
     }
 }
@@ -1019,8 +1051,9 @@ mod test {
                 AuthenticatorVendorConfigureParameters {
                     lockdown: true,
                     attestation_material: None,
-                    ml_dsa_batch_attestation_material: None,
-                    ml_dsa_enterprise_attestation_material: None,
+                    device_keys: false,
+                    ml_dsa_batch_delivery: None,
+                    ml_dsa_enterprise_certificate: None,
                     aaguid: None,
                 }
             ))
@@ -1082,8 +1115,9 @@ mod test {
                     certificate: dummy_cert.to_vec(),
                     private_key: dummy_pkey
                 }),
-                ml_dsa_batch_attestation_material: None,
-                ml_dsa_enterprise_attestation_material: None,
+                device_keys: false,
+                ml_dsa_batch_delivery: None,
+                ml_dsa_enterprise_certificate: None,
                 aaguid: None,
             })
         );

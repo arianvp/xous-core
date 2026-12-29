@@ -45,7 +45,7 @@ pub mod vendor_hid;
 use self::client_pin::{ClientPin, PinPermission};
 use self::command::{
     AuthenticatorGetAssertionParameters, AuthenticatorMakeCredentialParameters,
-    AuthenticatorAttestationMaterial, AuthenticatorVendorConfigureParameters, AuthenticatorVendorUpgradeParameters, Command,
+    AuthenticatorVendorConfigureParameters, AuthenticatorVendorUpgradeParameters, Command,
 };
 use self::config_command::process_config;
 use self::credential_id::{
@@ -306,21 +306,73 @@ fn sign_attestation(
 fn program_ml_dsa_attestation(
     env: &mut impl Env,
     id: &attestation_store::Id,
-    material: Option<AuthenticatorAttestationMaterial>,
+    attestation: Option<MlDsaAttestation>,
 ) -> Result<bool, Ctap2StatusCode> {
     let current_attestation = env.attestation_store().get_ml_dsa(id)?;
-    let Some(material) = material else {
+    let Some(attestation) = attestation else {
         return Ok(current_attestation.is_some());
     };
     // As for the ECDSA attestation, there is no error to not leak that one is already set.
     if current_attestation.is_none() {
-        let attestation = MlDsaAttestation {
-            seed: material.private_key,
-            certificate: material.certificate,
-        };
         env.attestation_store().set_ml_dsa(id, Some(&attestation))?;
     }
     Ok(true)
+}
+
+type MlDsaProvisioning = (Option<MlDsaAttestation>, Option<MlDsaAttestation>, Option<Vec<u8>>, Option<Vec<u8>>);
+
+/// The batch and enterprise ML-DSA-44 attestations that `params` provision, and the device keys
+/// if it asks for them. The batch seed comes encrypted to the device keys, and the enterprise
+/// seed is derived from them, so neither is ever outside the device in the clear.
+#[cfg(feature = "ml-dsa")]
+fn ml_dsa_provisioning(
+    env: &mut impl Env,
+    params: &AuthenticatorVendorConfigureParameters,
+) -> Result<MlDsaProvisioning, Ctap2StatusCode> {
+    use fido_attestation::delivery::{self, DeviceKeys};
+
+    if !params.device_keys && params.ml_dsa_batch_delivery.is_none() && params.ml_dsa_enterprise_certificate.is_none() {
+        return Ok((None, None, None, None));
+    }
+    let keys = DeviceKeys::derive(&storage::device_secret(env)?);
+    let attestation = |seed: [u8; 32], certificate: &[u8]| {
+        let parsed = fido_attestation::cert::Certificate::parse(certificate)
+            .map_err(|_| Ctap2StatusCode::CTAP1_ERR_INVALID_PARAMETER)?;
+        if parsed.public_key != delivery::ml_dsa_44_public_key(&seed) {
+            return Err(Ctap2StatusCode::CTAP1_ERR_INVALID_PARAMETER);
+        }
+        Ok(MlDsaAttestation { seed, certificate: certificate.to_vec() })
+    };
+    let batch = match &params.ml_dsa_batch_delivery {
+        Some(delivery) => {
+            let seed = keys
+                .unwrap(&delivery.ciphertext, &delivery.wrapped_seed, &delivery.certificate)
+                .map_err(|_| Ctap2StatusCode::CTAP1_ERR_INVALID_PARAMETER)?;
+            Some(attestation(seed, &delivery.certificate)?)
+        }
+        None => None,
+    };
+    let enterprise = match &params.ml_dsa_enterprise_certificate {
+        Some(certificate) => Some(attestation(keys.enterprise_seed, certificate)?),
+        None => None,
+    };
+    let (encapsulation_key, enterprise_public_key) = if params.device_keys {
+        (Some(keys.encapsulation_key()), Some(keys.enterprise_public_key()))
+    } else {
+        (None, None)
+    };
+    Ok((batch, enterprise, encapsulation_key, enterprise_public_key))
+}
+
+#[cfg(not(feature = "ml-dsa"))]
+fn ml_dsa_provisioning(
+    _env: &mut impl Env,
+    params: &AuthenticatorVendorConfigureParameters,
+) -> Result<MlDsaProvisioning, Ctap2StatusCode> {
+    if params.device_keys || params.ml_dsa_batch_delivery.is_some() || params.ml_dsa_enterprise_certificate.is_some() {
+        return Err(Ctap2StatusCode::CTAP1_ERR_INVALID_PARAMETER);
+    }
+    Ok((None, None, None, None))
 }
 
 // This function is adapted from https://doc.rust-lang.org/nightly/src/core/str/mod.rs.html#2110
@@ -1534,8 +1586,8 @@ impl CtapState {
         channel: Channel,
     ) -> Result<ResponseData, Ctap2StatusCode> {
         if params.attestation_material.is_some()
-            || params.ml_dsa_batch_attestation_material.is_some()
-            || params.ml_dsa_enterprise_attestation_material.is_some()
+            || params.ml_dsa_batch_delivery.is_some()
+            || params.ml_dsa_enterprise_certificate.is_some()
             || params.aaguid.is_some()
             || params.lockdown
         {
@@ -1563,6 +1615,8 @@ impl CtapState {
                 storage::set_aaguid(env, &aaguid)?;
             }
         }
+        let (ml_dsa_batch, ml_dsa_enterprise, ml_kem_encapsulation_key, enterprise_public_key) =
+            ml_dsa_provisioning(env, &params)?;
         let ecdsa_programmed = match params.attestation_material {
             None => current_attestation.is_some(),
             Some(data) => {
@@ -1582,16 +1636,14 @@ impl CtapState {
         let response = AuthenticatorVendorConfigureResponse {
             cert_programmed: ecdsa_programmed,
             pkey_programmed: ecdsa_programmed,
-            ml_dsa_batch_programmed: program_ml_dsa_attestation(
-                env,
-                &attestation_store::Id::Batch,
-                params.ml_dsa_batch_attestation_material,
-            )?,
+            ml_dsa_batch_programmed: program_ml_dsa_attestation(env, &attestation_store::Id::Batch, ml_dsa_batch)?,
             ml_dsa_enterprise_programmed: program_ml_dsa_attestation(
                 env,
                 &attestation_store::Id::Enterprise,
-                params.ml_dsa_enterprise_attestation_material,
+                ml_dsa_enterprise,
             )?,
+            ml_kem_encapsulation_key,
+            enterprise_public_key,
         };
         if params.lockdown {
             // To avoid bricking the authenticator, we only allow lockdown
@@ -3521,8 +3573,9 @@ mod test {
             AuthenticatorVendorConfigureParameters {
                 lockdown: false,
                 attestation_material: None,
-                ml_dsa_batch_attestation_material: None,
-                ml_dsa_enterprise_attestation_material: None,
+                device_keys: false,
+                ml_dsa_batch_delivery: None,
+                ml_dsa_enterprise_certificate: None,
                 aaguid: None,
             },
             DUMMY_CHANNEL,
@@ -3535,6 +3588,8 @@ mod test {
                     pkey_programmed: false,
                     ml_dsa_batch_programmed: false,
                     ml_dsa_enterprise_programmed: false,
+                    ml_kem_encapsulation_key: None,
+                    enterprise_public_key: None,
                 }
             ))
         );
@@ -3550,8 +3605,9 @@ mod test {
                     certificate: dummy_cert.to_vec(),
                     private_key: dummy_key,
                 }),
-                ml_dsa_batch_attestation_material: None,
-                ml_dsa_enterprise_attestation_material: None,
+                device_keys: false,
+                ml_dsa_batch_delivery: None,
+                ml_dsa_enterprise_certificate: None,
                 aaguid: None,
             },
             DUMMY_CHANNEL,
@@ -3564,6 +3620,8 @@ mod test {
                     pkey_programmed: true,
                     ml_dsa_batch_programmed: false,
                     ml_dsa_enterprise_programmed: false,
+                    ml_kem_encapsulation_key: None,
+                    enterprise_public_key: None,
                 }
             ))
         );
@@ -3585,8 +3643,9 @@ mod test {
                     certificate: dummy_cert.to_vec(),
                     private_key: other_dummy_key,
                 }),
-                ml_dsa_batch_attestation_material: None,
-                ml_dsa_enterprise_attestation_material: None,
+                device_keys: false,
+                ml_dsa_batch_delivery: None,
+                ml_dsa_enterprise_certificate: None,
                 aaguid: None,
             },
             DUMMY_CHANNEL,
@@ -3599,6 +3658,8 @@ mod test {
                     pkey_programmed: true,
                     ml_dsa_batch_programmed: false,
                     ml_dsa_enterprise_programmed: false,
+                    ml_kem_encapsulation_key: None,
+                    enterprise_public_key: None,
                 }
             ))
         );
@@ -3616,8 +3677,9 @@ mod test {
             AuthenticatorVendorConfigureParameters {
                 lockdown: true,
                 attestation_material: None,
-                ml_dsa_batch_attestation_material: None,
-                ml_dsa_enterprise_attestation_material: None,
+                device_keys: false,
+                ml_dsa_batch_delivery: None,
+                ml_dsa_enterprise_certificate: None,
                 aaguid: None,
             },
             DUMMY_CHANNEL,
@@ -3630,6 +3692,8 @@ mod test {
                     pkey_programmed: true,
                     ml_dsa_batch_programmed: false,
                     ml_dsa_enterprise_programmed: false,
+                    ml_kem_encapsulation_key: None,
+                    enterprise_public_key: None,
                 }
             ))
         );
