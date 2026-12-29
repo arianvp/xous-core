@@ -2,7 +2,7 @@
 //! may run next to the authenticator. Parameters and responses are CBOR maps with integer keys:
 //!
 //! - INFO: {} → {1: configured, 2: [{1: index, 2: subject, 3: HSS public key, 4: next leaf}],
-//!   3: leaves per tree}
+//!   3: leaves per tree, 4: what the environment reports about the CA}
 //! - CONFIGURE: {1: country, 2: organization, 3: CA common name, 4: attestation common name,
 //!   5: [AAGUID], 6: trees, 7: CA issuers URL (optional)} → as INFO. Needs user presence.
 //! - ISSUE: {1: ML-DSA-44 public key, 2: AAGUID, 3: start of validity in Unix seconds} →
@@ -142,7 +142,7 @@ fn refused(command: &str, invalid: bool) -> impl Fn(Refusal) -> Ctap2StatusCode 
     }
 }
 
-fn info(ca: &mut dyn CertificateAuthority) -> Result<cbor::Value, Ctap2StatusCode> {
+fn info(ca: &mut dyn CertificateAuthority, report: Option<String>) -> Result<cbor::Value, Ctap2StatusCode> {
     let trees = ca
         .trees()
         .map_err(refused("INFO", false))?
@@ -160,6 +160,7 @@ fn info(ca: &mut dyn CertificateAuthority) -> Result<cbor::Value, Ctap2StatusCod
         0x01 => ca.is_configured(),
         0x02 => cbor::Value::Array(trees),
         0x03 => HEIGHT.leaves() as u64,
+        0x04 => report,
     })
 }
 
@@ -180,6 +181,7 @@ pub fn process(
     if env.certificate_authority().is_none() {
         return Err(Ctap2StatusCode::CTAP1_ERR_INVALID_COMMAND);
     }
+    let report = env.certificate_authority_report();
     if let CaCommand::Configure(_) = command {
         #[cfg(feature = "xous")]
         check_user_presence(env, channel, Some(String::from("configure this key as an attestation CA")))?;
@@ -190,24 +192,38 @@ pub fn process(
         .certificate_authority()
         .ok_or(Ctap2StatusCode::CTAP1_ERR_INVALID_COMMAND)?;
     match command {
-        CaCommand::Info => info(ca),
+        CaCommand::Info => info(ca, report),
         CaCommand::Configure(config) => {
             log::info!("configuring the CA with {} trees", config.trees);
+            let start = std::time::Instant::now();
             ca.configure(config).map_err(refused("CONFIGURE", true))?;
-            info(ca)
+            log::info!("configured the CA in {} ms", start.elapsed().as_millis());
+            info(ca, report)
         }
         CaCommand::Issue { public_key, aaguid, not_before } => {
+            let start = std::time::Instant::now();
             let certificate = ca
                 .issue(&public_key, aaguid, Time::from_unix(not_before))
                 .map_err(refused("ISSUE", false))?;
-            log::info!("CA issued with leaf {} of tree {}", certificate.leaf, certificate.tree);
+            log::info!(
+                "CA issued with leaf {} of tree {} in {} ms",
+                certificate.leaf,
+                certificate.tree,
+                start.elapsed().as_millis()
+            );
             Ok(issued(certificate))
         }
         CaCommand::NewBatch { aaguid, not_before } => {
+            let start = std::time::Instant::now();
             let batch = ca
                 .new_batch(aaguid, Time::from_unix(not_before))
                 .map_err(refused("NEW_BATCH", false))?;
-            log::info!("CA certified a new batch key with leaf {} of tree {}", batch.leaf, batch.tree);
+            log::info!(
+                "CA certified a new batch key with leaf {} of tree {} in {} ms",
+                batch.leaf,
+                batch.tree,
+                start.elapsed().as_millis()
+            );
             Ok(issued(batch))
         }
         CaCommand::Deliver { encapsulation_key, certificate } => {

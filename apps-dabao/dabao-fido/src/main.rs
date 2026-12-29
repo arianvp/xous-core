@@ -3,6 +3,8 @@
 
 mod ca;
 mod env;
+#[cfg(feature = "bao1x")]
+mod hash;
 mod slot_store;
 mod touch;
 

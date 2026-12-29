@@ -77,4 +77,10 @@ pub trait Env {
     ) -> Option<&mut dyn fido_attestation::authority::CertificateAuthority> {
         None
     }
+
+    /// What the environment reports about its CA, such as how it hashes, for the INFO command.
+    #[cfg(feature = "ca")]
+    fn certificate_authority_report(&mut self) -> Option<String> {
+        None
+    }
 }

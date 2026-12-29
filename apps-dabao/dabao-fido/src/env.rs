@@ -21,6 +21,12 @@ use usb_bao1x::RawFidoReport;
 use fido_attestation::authority::{CertificateAuthority, State};
 
 use crate::ca::CaPlatform;
+
+/// The SHA-256 of the trees of the attestation CA.
+#[cfg(feature = "bao1x")]
+type CaHash = crate::hash::Sha256;
+#[cfg(not(feature = "bao1x"))]
+type CaHash = sha2::Sha256;
 use crate::slot_store::{SLOT_LEN, SlotBackend, SlotStore};
 use crate::touch::TouchSensor;
 
@@ -122,7 +128,7 @@ pub struct DabaoEnv {
     touch: TouchSensor,
     pending_ctap1: Option<PendingCtap1>,
     customization: CustomizationImpl,
-    ca: State<CaPlatform>,
+    ca: State<CaPlatform, CaHash>,
 }
 
 impl DabaoEnv {
@@ -346,6 +352,15 @@ impl Env for DabaoEnv {
     }
 
     fn certificate_authority(&mut self) -> Option<&mut dyn CertificateAuthority> {
+        #[cfg(feature = "bao1x")]
+        crate::hash::report();
         Some(&mut self.ca)
+    }
+
+    fn certificate_authority_report(&mut self) -> Option<String> {
+        #[cfg(feature = "bao1x")]
+        return Some(crate::hash::report().to_owned());
+        #[cfg(not(feature = "bao1x"))]
+        None
     }
 }

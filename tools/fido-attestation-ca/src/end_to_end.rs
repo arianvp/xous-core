@@ -30,7 +30,7 @@ impl Key {
         env.customization_mut().set_use_batch_attestation(true);
         env.customization_mut()
             .setup_enterprise_attestation(Some(EnterpriseAttestationMode::VendorFacilitated), Some(vec![RP_ID.into()]));
-        env.set_certificate_authority(Box::new(State::load(MemoryPlatform::default()).unwrap()));
+        env.set_certificate_authority(Box::new(State::<_, sha2::Sha256>::load(MemoryPlatform::default()).unwrap()));
         let state = CtapState::new(&mut env, Instant::now());
         Key { env, state }
     }
@@ -76,10 +76,10 @@ fn two_keys_provision_and_register() {
 
     assert!(certify(&mut ca, &root).is_err(), "an unconfigured CA has nothing to certify");
     assert!(request_batch(&mut ca, AAGUID, NOT_BEFORE).is_err());
-    let (trees, leaves) = configure(&mut ca, request(1)).unwrap();
+    let (trees, leaves) = super::trees(&configure(&mut ca, request(1)).unwrap()).unwrap();
     assert_eq!((trees.len(), leaves), (1, 1024));
     assert!(configure(&mut ca, request(1)).is_err(), "a CA is configured once");
-    let (bundle, _, _) = certify(&mut ca, &root).unwrap();
+    let (bundle, _) = certify(&mut ca, &root).unwrap();
     let intermediates = bundle::decode(&bundle).unwrap();
 
     let (_, attestation, _) = register_with(&mut authenticator, RP_ID, false, ES256, &roots, &intermediates).unwrap();
@@ -131,7 +131,7 @@ fn keys_refuse_what_they_must_not_take() {
     let parameters = map(vec![(int(5), Value::Bytes(AAGUID.to_vec())), (int(8), Value::Bytes(certificate))]);
     assert!(call(&mut authenticator, CTAP_VENDOR_CONFIGURE, &parameters).is_err(), "another key's certificate");
 
-    let (bundle, _, _) = certify(&mut ca, &root).unwrap();
+    let (bundle, _) = certify(&mut ca, &root).unwrap();
     let (_, attestation, _) = register_with(
         &mut authenticator,
         RP_ID,

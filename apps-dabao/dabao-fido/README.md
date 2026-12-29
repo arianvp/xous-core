@@ -106,6 +106,10 @@ CA, once, after a touch. From then on it answers the CA commands below for whoev
 no touch, so **a key that is a CA must only ever be plugged into the provisioning host**. It
 stays a working security key, but must not be used as one.
 
+`fido-attestation-ca ca-info` shows whether a key is a CA, its trees, and how it hashes them: on
+the SCE's hash engine, checked against software the first time a CA command arrives, or in
+software.
+
 The CA commands are only accepted on the FIDO interface. They are parsed by opensk-core
 (`src/ctap/ca.rs` there), and the CA itself is in `libs/fido-attestation`.
 
@@ -160,6 +164,6 @@ CTAPHID_CBOR commands, with CBOR maps with integer keys:
   times out.
 - Updates that span several keys, such as setting a PIN, are not atomic over a power loss.
 - The CA does not set up the chip's glitch sensors itself.
-- The hash rate on dabao has not been measured yet, so the time it takes to compute a tree, and
-  to configure 32 of them, is unknown. CONFIGURE and the first ISSUE after boot block the key
-  while they compute.
+- The CA keeps a tree only in RAM, so the first ISSUE or NEW_BATCH after boot computes it again,
+  as CONFIGURE does for each tree, and blocks the key while it does. The hash engine hashed
+  98,000 single 55-byte messages a second on dabao; `ca-info` shows the rate over chains.

@@ -43,6 +43,8 @@ usage:
       (8 by default), and certifies attestation keys with these AAGUIDs, for subject CN NAME
       (default \"ORG FIDO Attestation\"). --ca-issuers is the URL that certify-ca's bundle is
       served at. With more than one unconfigured key, pass --ca-device.
+  fido-attestation-ca ca-info [--ca-device PATH]
+      Shows whether a key is a CA, its trees, and how it hashes them.
   fido-attestation-ca certify-ca --root DIR --out FILE [--ca-device PATH]
       Certifies the trees of a CA with the root, and writes the intermediates to FILE,
       a certs-only PKCS #7 bundle (application/pkcs7-mime) to serve at the --ca-issuers URL.
@@ -90,6 +92,7 @@ fn run(args: &mut Args) -> Result<()> {
     match command.as_str() {
         "root" => root(args),
         "configure-ca" => configure_ca(args),
+        "ca-info" => ca_info(args),
         "certify-ca" => certify_ca(args),
         "new-batch" => new_batch(args),
         "provision" => provision(args),
@@ -141,6 +144,16 @@ fn trees(response: &Value) -> Result<(Vec<Tree>, u64)> {
     Ok((trees, leaves))
 }
 
+/// Prints the trees, and what the key reported about its CA, of an INFO or CONFIGURE response.
+fn print_info(response: &Value) -> Result<()> {
+    if let Some(report) = get(response, 4).and_then(Value::as_text) {
+        println!("{report}");
+    }
+    let (trees, leaves) = trees(response)?;
+    print_trees(&trees, leaves);
+    Ok(())
+}
+
 fn print_trees(trees: &[Tree], leaves: u64) {
     for tree in trees {
         let name = attest::common_name(&tree.subject).unwrap_or_default();
@@ -167,8 +180,7 @@ fn configure_ca(args: &mut Args) -> Result<()> {
     let request = CaRequest { country, organization, ca_common_name, common_name, aaguids, tree_count, ca_issuers };
     let mut device = Device::open_ca(device.as_deref(), false)?;
     println!("touch the key to make it a CA; it then generates {tree_count} trees");
-    let (trees, leaves) = configure(&mut device, request)?;
-    print_trees(&trees, leaves);
+    print_info(&configure(&mut device, request)?)?;
     Ok(())
 }
 
@@ -183,7 +195,7 @@ struct CaRequest {
     ca_issuers: Option<String>,
 }
 
-fn configure(ca: &mut impl Ctap, request: CaRequest) -> Result<(Vec<Tree>, u64)> {
+fn configure(ca: &mut impl Ctap, request: CaRequest) -> Result<Value> {
     if request.aaguids.is_empty() {
         return Err("pass at least one --aaguid".into());
     }
@@ -198,7 +210,22 @@ fn configure(ca: &mut impl Ctap, request: CaRequest) -> Result<(Vec<Tree>, u64)>
     if let Some(url) = request.ca_issuers {
         parameters.push((int(7), Value::Text(url)));
     }
-    trees(&call(ca, CA_CONFIGURE, &map(parameters))?)
+    let response = call(ca, CA_CONFIGURE, &map(parameters))?;
+    trees(&response)?;
+    Ok(response)
+}
+
+fn ca_info(args: &mut Args) -> Result<()> {
+    let device = args.option("--ca-device");
+    args.finish()?;
+    let mut device = match device {
+        Some(path) => Device::open_ca(Some(&path), true)?,
+        None => Device::open_ca(None, true).or_else(|_| Device::open_ca(None, false))?,
+    };
+    let response = call(&mut device, ctaphid::CA_INFO, &map(vec![]))?;
+    let configured = get(&response, 1).and_then(Value::as_bool) == Some(true);
+    println!("{}", if configured { "a configured CA" } else { "not a CA yet" });
+    print_info(&response)
 }
 
 fn certify_ca(args: &mut Args) -> Result<()> {
@@ -207,22 +234,22 @@ fn certify_ca(args: &mut Args) -> Result<()> {
     let device = args.option("--ca-device");
     args.finish()?;
     let mut device = Device::open_ca(device.as_deref(), true)?;
-    let (bundle, trees, leaves) = certify(&mut device, &root)?;
+    let (bundle, response) = certify(&mut device, &root)?;
     fs::write(&out, bundle)?;
-    print_trees(&trees, leaves);
-    println!("wrote {} intermediates to {}", trees.len(), out.display());
+    print_info(&response)?;
+    println!("wrote {} intermediates to {}", trees(&response)?.0.len(), out.display());
     Ok(())
 }
 
 /// Has `root` certify the trees of `ca`, and returns the bundle of the intermediates.
-fn certify(ca: &mut impl Ctap, root: &Root) -> Result<(Vec<u8>, Vec<Tree>, u64)> {
+fn certify(ca: &mut impl Ctap, root: &Root) -> Result<(Vec<u8>, Value)> {
     let response = call(ca, ctaphid::CA_INFO, &map(vec![]))?;
     if get(&response, 1).and_then(Value::as_bool) != Some(true) {
         return Err("the CA is not configured; run configure-ca".into());
     }
-    let (trees, leaves) = trees(&response)?;
+    let (trees, _) = trees(&response)?;
     let intermediates = trees.iter().map(|tree| root.certify(&tree.subject, &tree.public_key)).collect::<Result<Vec<_>>>()?;
-    Ok((bundle::encode(&intermediates), trees, leaves))
+    Ok((bundle::encode(&intermediates), response))
 }
 
 fn new_batch(args: &mut Args) -> Result<()> {
