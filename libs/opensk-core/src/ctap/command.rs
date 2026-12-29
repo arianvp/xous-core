@@ -470,8 +470,8 @@ impl TryFrom<cbor::Value> for AuthenticatorConfigParameters {
             let {
                 0x01 => sub_command,
                 0x02 => sub_command_params,
-                0x03 => pin_uv_auth_param,
-                0x04 => pin_uv_auth_protocol,
+                0x03 => pin_uv_auth_protocol,
+                0x04 => pin_uv_auth_param,
             } = extract_map(cbor_value)?;
         }
 
