@@ -10,6 +10,10 @@
 //!   5: [AAGUID], 6: trees, 7: CA issuers URL (optional)} → the response to INFO
 //! - ISSUE: {1: ML-DSA-44 public key, 2: AAGUID, 3: start of validity in Unix seconds} →
 //!   {1: certificate, 2: tree, 3: leaf}
+//! - NEW_BATCH: {1: AAGUID, 2: start of validity in Unix seconds} → as ISSUE, for a batch key
+//!   that the CA generates and keeps
+//! - DELIVER: {1: ML-KEM-768 encapsulation key, 2: batch certificate} →
+//!   {1: ML-KEM ciphertext, 2: encrypted batch seed}
 
 mod hid;
 mod platform;
@@ -28,6 +32,8 @@ use crate::platform::DabaoPlatform;
 const INFO: u8 = 0x60;
 const CONFIGURE: u8 = 0x61;
 const ISSUE: u8 = 0x62;
+const NEW_BATCH: u8 = 0x63;
+const DELIVER: u8 = 0x64;
 
 const CTAP2_OK: u8 = 0x00;
 const CTAP2_ERR_INVALID_COMMAND: u8 = 0x01;
@@ -125,6 +131,8 @@ fn handle(state: &mut State, message: &[u8]) -> Vec<u8> {
         INFO => info(state),
         CONFIGURE => configure(state, &parameters),
         ISSUE => issue(state, &parameters),
+        NEW_BATCH => new_batch(state, &parameters),
+        DELIVER => deliver(state, &parameters),
         _ => Err(Failure(CTAP2_ERR_INVALID_COMMAND, format!("unknown command {command:#04x}"))),
     };
     match result {
@@ -225,19 +233,49 @@ fn configure(state: &mut State, parameters: &Value) -> Result<Value, Failure> {
     info(state)
 }
 
+fn configured(state: &mut State) -> Result<&mut Authority<DabaoPlatform, Sha256>, Failure> {
+    match state {
+        State::Configured(authority) => Ok(authority),
+        _ => Err(Failure(CTAP2_ERR_NOT_ALLOWED, "this CA is not configured".into())),
+    }
+}
+
+fn issued(issued: fido_attestation::authority::Issued) -> Value {
+    map(vec![
+        (1, Value::Bytes(issued.certificate)),
+        (2, Value::from(issued.tree as u64)),
+        (3, Value::from(issued.leaf)),
+    ])
+}
+
+fn new_batch(state: &mut State, parameters: &Value) -> Result<Value, Failure> {
+    let authority = configured(state)?;
+    let aaguid = aaguid(bytes(parameters, 1)?)?;
+    let not_before = Time::from_unix(unsigned(parameters, 2)?);
+    let batch = authority.new_batch(aaguid, not_before).map_err(internal)?;
+    log::info!("new batch key, certified with leaf {} of tree {}", batch.leaf, batch.tree);
+    Ok(issued(batch))
+}
+
+fn deliver(state: &mut State, parameters: &Value) -> Result<Value, Failure> {
+    let authority = configured(state)?;
+    let (ciphertext, wrapped) =
+        authority.deliver(bytes(parameters, 1)?, bytes(parameters, 2)?).map_err(|e| invalid(e.to_string()))?;
+    Ok(map(vec![(1, Value::Bytes(ciphertext)), (2, Value::Bytes(wrapped))]))
+}
+
 fn issue(state: &mut State, parameters: &Value) -> Result<Value, Failure> {
-    let State::Configured(authority) = state else {
-        return Err(Failure(CTAP2_ERR_NOT_ALLOWED, "this CA is not configured".into()));
-    };
+    let authority = configured(state)?;
     let public_key = bytes(parameters, 1)?;
     let aaguid = aaguid(bytes(parameters, 2)?)?;
     let not_before = Time::from_unix(unsigned(parameters, 3)?);
     let start = Instant::now();
-    let issued = authority.issue(public_key, aaguid, not_before).map_err(internal)?;
-    log::info!("issued with leaf {} of tree {} in {} ms", issued.leaf, issued.tree, start.elapsed().as_millis());
-    Ok(map(vec![
-        (1, Value::Bytes(issued.certificate)),
-        (2, Value::from(issued.tree as u64)),
-        (3, Value::from(issued.leaf)),
-    ]))
+    let certificate = authority.issue(public_key, aaguid, not_before).map_err(internal)?;
+    log::info!(
+        "issued with leaf {} of tree {} in {} ms",
+        certificate.leaf,
+        certificate.tree,
+        start.elapsed().as_millis()
+    );
+    Ok(issued(certificate))
 }

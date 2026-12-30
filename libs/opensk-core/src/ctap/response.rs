@@ -311,6 +311,10 @@ pub struct AuthenticatorVendorConfigureResponse {
     pub pkey_programmed: bool,
     pub ml_dsa_batch_programmed: bool,
     pub ml_dsa_enterprise_programmed: bool,
+    /// The ML-KEM-768 encapsulation key of the device keys, when asked for.
+    pub ml_kem_encapsulation_key: Option<Vec<u8>>,
+    /// The public key of the enterprise attestation key of the device keys, when asked for.
+    pub enterprise_public_key: Option<Vec<u8>>,
 }
 
 impl From<AuthenticatorVendorConfigureResponse> for cbor::Value {
@@ -320,6 +324,8 @@ impl From<AuthenticatorVendorConfigureResponse> for cbor::Value {
             pkey_programmed,
             ml_dsa_batch_programmed,
             ml_dsa_enterprise_programmed,
+            ml_kem_encapsulation_key,
+            enterprise_public_key,
         } = vendor_response;
 
         cbor_map_options! {
@@ -327,6 +333,8 @@ impl From<AuthenticatorVendorConfigureResponse> for cbor::Value {
             0x02 => pkey_programmed,
             0x03 => ml_dsa_batch_programmed,
             0x04 => ml_dsa_enterprise_programmed,
+            0x05 => ml_kem_encapsulation_key,
+            0x06 => enterprise_public_key,
         }
     }
 }
@@ -654,6 +662,8 @@ mod test {
                 pkey_programmed: false,
                 ml_dsa_batch_programmed: false,
                 ml_dsa_enterprise_programmed: true,
+                ml_kem_encapsulation_key: None,
+                enterprise_public_key: None,
             })
             .into();
         assert_eq!(
@@ -671,6 +681,8 @@ mod test {
                 pkey_programmed: true,
                 ml_dsa_batch_programmed: false,
                 ml_dsa_enterprise_programmed: true,
+                ml_kem_encapsulation_key: None,
+                enterprise_public_key: None,
             })
             .into();
         assert_eq!(

@@ -18,6 +18,7 @@ ml-dsa = { version = "0.1.3", default-features = false, features = [
     "alloc",
     "zeroize",
 ], optional = true }
+fido-attestation = { path = "../fido-attestation", optional = true }
 
 [dev-dependencies]
 enum-iterator = "0.6.0"
@@ -28,7 +29,7 @@ hosted-baosec = ["ctap-crypto/hosted-baosec"]
 
 with_ctap1 = ["ctap-crypto/with_ctap1"]
 ed25519 = ["ed25519-compact"]
-ml-dsa = ["dep:ml-dsa"]
+ml-dsa = ["dep:ml-dsa", "dep:fido-attestation"]
 vendor_hid = []
 std = []
 fuzz = []

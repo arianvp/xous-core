@@ -12,7 +12,8 @@
 
 use digest::Digest;
 
-use crate::cert::{self, Name, Profile, Request, Time};
+use crate::cert::{self, Certificate, Name, Profile, Request, Time};
+use crate::delivery;
 use crate::der;
 use crate::lms::{self, Height, SigningKey};
 use crate::Result;
@@ -23,7 +24,10 @@ pub const SLOT_LENGTH: usize = 32;
 const CONFIG_SLOTS: usize = 48;
 /// The sealed identifier and seed of a tree, and its root hash.
 const SLOTS_PER_TREE: usize = 3;
-pub const SLOTS: usize = CONFIG_SLOTS + MAX_TREES * SLOTS_PER_TREE;
+/// The sealed seed of the batch attestation key.
+const BATCH_SLOT: usize = CONFIG_SLOTS + MAX_TREES * SLOTS_PER_TREE;
+const BATCH_SLOTS: usize = 2;
+pub const SLOTS: usize = BATCH_SLOT + BATCH_SLOTS;
 pub const ML_DSA_44_PUBLIC_KEY_LENGTH: usize = 1312;
 const SECRET_LENGTH: usize = 16 + 32;
 /// Marks data that `write_blob` wrote, since slots that were never written hold anything.
@@ -250,6 +254,52 @@ impl<P: Platform, D: Digest> Authority<P, D> {
         lms::verify::<D>(&lms_public_key, &tbs, &signature)
             .map_err(|e| format!("the signature of leaf {leaf} of tree {tree} failed to verify: {e}"))?;
         Ok(Issued { certificate: cert::certificate(&tbs, cert::OID_HSS_LMS, &cert::hss_signature(&signature)), tree, leaf })
+    }
+
+    /// Generates a batch attestation key, which replaces the one before, and certifies it.
+    pub fn new_batch(&mut self, aaguid: [u8; 16], not_before: Time) -> Result<Issued> {
+        let mut seed = [0; 32];
+        self.platform.fill_random(&mut seed)?;
+        let sealed = self.platform.seal(&seed)?;
+        write_blob(&mut self.platform, BATCH_SLOT, BATCH_SLOTS, &sealed)?;
+        let issued = self.issue(&delivery::ml_dsa_44_public_key(&seed), aaguid, not_before);
+        seed.fill(0);
+        issued
+    }
+
+    /// Encrypts the batch seed to the authenticator with `encapsulation_key`. `certificate` must be
+    /// the batch key's, signed by one of the trees. Returns the ML-KEM ciphertext and the
+    /// encrypted seed.
+    pub fn deliver(&mut self, encapsulation_key: &[u8], certificate: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
+        let sealed = read_blob(&mut self.platform, BATCH_SLOT, BATCH_SLOTS)?;
+        if sealed.is_empty() {
+            return Err("this CA has no batch key".into());
+        }
+        let mut seed: [u8; 32] = self.platform.open(&sealed, 32)?[..].try_into()?;
+        let parsed = Certificate::parse(certificate)?;
+        if parsed.public_key != delivery::ml_dsa_44_public_key(&seed) {
+            seed.fill(0);
+            return Err("that is not the certificate of the batch key".into());
+        }
+        let mut signed = false;
+        for tree in 0..self.stored.config.trees {
+            let lms_public_key = self.lms_public_key(tree)?;
+            if parsed.authority_key_identifier == Some(&cert::key_identifier(&cert::hss_public_key(&lms_public_key))[..]) {
+                let signature = parsed.signature.strip_prefix(&0u32.to_be_bytes()).unwrap_or_default();
+                signed = lms::verify::<D>(&lms_public_key, parsed.tbs_certificate, signature).is_ok();
+                break;
+            }
+        }
+        if !signed {
+            seed.fill(0);
+            return Err("the batch certificate was not signed by this CA".into());
+        }
+        let mut randomness = [0; 32];
+        self.platform.fill_random(&mut randomness)?;
+        let wrapped = delivery::wrap(encapsulation_key, &randomness, &seed, certificate);
+        seed.fill(0);
+        randomness.fill(0);
+        wrapped
     }
 
     fn next_tree(&mut self) -> Result<usize> {
@@ -517,6 +567,28 @@ mod tests {
         let mut ca = TestAuthority::load(platform).ok().unwrap().ok().unwrap();
         assert!(ca.issue(&[7; 1312], [0x42; 16], Time::from_unix(0)).is_err());
         assert!(TestAuthority::configure(ca.into_platform(), config(1)).is_err());
+    }
+
+    #[test]
+    fn delivers_its_batch_key_to_authenticators() {
+        let mut ca = TestAuthority::configure(MemoryPlatform::default(), config(1)).unwrap();
+        let device = delivery::DeviceKeys::derive(&[1; 32]);
+        assert!(ca.deliver(&device.encapsulation_key(), &[]).is_err());
+        let batch = ca.new_batch([0x42; 16], Time::from_unix(0)).unwrap().certificate;
+        let (ciphertext, wrapped) = ca.deliver(&device.encapsulation_key(), &batch).unwrap();
+        let seed = device.unwrap(&ciphertext, &wrapped, &batch).unwrap();
+        assert_eq!(Certificate::parse(&batch).unwrap().public_key, delivery::ml_dsa_44_public_key(&seed));
+
+        let other = ca.issue(&[7; 1312], [0x42; 16], Time::from_unix(0)).unwrap().certificate;
+        assert!(ca.deliver(&device.encapsulation_key(), &other).is_err());
+        let mut tampered = batch.clone();
+        let last = tampered.len() - 1;
+        tampered[last] ^= 1;
+        assert!(ca.deliver(&device.encapsulation_key(), &tampered).is_err());
+
+        let replaced = ca.new_batch([0x42; 16], Time::from_unix(0)).unwrap().certificate;
+        assert!(ca.deliver(&device.encapsulation_key(), &batch).is_err());
+        assert!(ca.deliver(&device.encapsulation_key(), &replaced).is_ok());
     }
 
     #[test]

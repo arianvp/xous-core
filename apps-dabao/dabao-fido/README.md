@@ -50,19 +50,18 @@ fido-attestation-ca root --root root --cn "Example FIDO Root" --org "Example" --
 fido-attestation-ca configure-ca --org "Example" --country NL --aaguid <AAGUID> \
     --ca-issuers https://pki.example.com/fido/intermediates.p7c
 fido-attestation-ca certify-ca --root root --out intermediates.p7c
-fido-attestation-ca issue --aaguid <AAGUID> --out batch-1
-fido-attestation-ca issue --aaguid <AAGUID> --out device-0001
-fido-attestation-ca provision --batch batch-1 --enterprise device-0001
+fido-attestation-ca new-batch --aaguid <AAGUID> --out batch-1.der
+fido-attestation-ca provision --batch batch-1.der --enterprise
 ```
 
-A registration carries only the attestation certificate. Relying parties get the intermediate it
-names by its authority key identifier from the bundle at its AIA URL, which is where to serve
-`intermediates.p7c`, and trust `root/root.der`.
+No attestation private key passes through the host:
 
-- **Batch attestation** signs every registration. Program the same batch key into every device
-  of a batch; FIDO's privacy guidance is a batch of at least 100,000 devices.
-- **Enterprise attestation** identifies the device, so it gets a key of its own. It is only used
-  for the relying parties listed in `DABAO_FIDO_ENTERPRISE_RP_IDS` when the image is built:
+- **Batch attestation** signs every registration. The CA chip generates the batch key and keeps
+  it. To provision it, the authenticator sends an ML-KEM-768 key, and the CA chip encrypts the
+  batch seed to it. FIDO's privacy guidance is a batch of at least 100,000 devices.
+- **Enterprise attestation** identifies the device. The authenticator derives the key itself and
+  the CA chip certifies its public key. It is only used for the relying parties listed in
+  `DABAO_FIDO_ENTERPRISE_RP_IDS` when the image is built:
 
   ```
   DABAO_FIDO_ENTERPRISE_RP_IDS=example.com,login.example.org cargo xtask dabao dabao-fido
@@ -73,8 +72,19 @@ names by its authority key identifier from the bundle at its AIA URL, which is w
   enterprise policy lists, such as Chrome's `SecurityKeyPermitAttestation`. A relying party that
   gets none falls back to batch attestation.
 
-Provisioning needs a touch and sets the AAGUID from the certificates. Neither an attestation nor,
-once one is programmed, the AAGUID is ever overwritten, and a CTAP reset keeps both.
+Both keys come from a secret that the authenticator generates on first use and keeps in its
+keystore-sealed storage, so they are bound to the chip and to the boot state the keystore derives
+its key in. A CTAP reset keeps the secret. Nothing yet proves to the CA chip that the ML-KEM key
+or the enterprise key comes from a dabao running dabao-fido rather than from the host: the host
+is trusted at the moment it provisions a device.
+
+Provisioning needs a touch for each attestation and sets the AAGUID from the certificates.
+Neither an attestation nor, once one is programmed, the AAGUID is ever overwritten, and a CTAP
+reset keeps both.
+
+A registration carries only the attestation certificate. Relying parties get the intermediate it
+names by its authority key identifier from the bundle at its AIA URL, which is where to serve
+`intermediates.p7c`, and trust `root/root.der`.
 
 A response carries the 2,420-byte signature and a certificate of about 3.3 KB, and has to fit in
 the 7,609 bytes of a CTAP HID message. That leaves room for ES256, EdDSA and ML-DSA-44
