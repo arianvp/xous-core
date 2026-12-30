@@ -309,6 +309,8 @@ impl From<AuthenticatorCredentialManagementResponse> for cbor::Value {
 pub struct AuthenticatorVendorConfigureResponse {
     pub cert_programmed: bool,
     pub pkey_programmed: bool,
+    pub ml_dsa_batch_programmed: bool,
+    pub ml_dsa_enterprise_programmed: bool,
 }
 
 impl From<AuthenticatorVendorConfigureResponse> for cbor::Value {
@@ -316,11 +318,15 @@ impl From<AuthenticatorVendorConfigureResponse> for cbor::Value {
         let AuthenticatorVendorConfigureResponse {
             cert_programmed,
             pkey_programmed,
+            ml_dsa_batch_programmed,
+            ml_dsa_enterprise_programmed,
         } = vendor_response;
 
         cbor_map_options! {
             0x01 => cert_programmed,
             0x02 => pkey_programmed,
+            0x03 => ml_dsa_batch_programmed,
+            0x04 => ml_dsa_enterprise_programmed,
         }
     }
 }
@@ -646,6 +652,8 @@ mod test {
             ResponseData::AuthenticatorVendorConfigure(AuthenticatorVendorConfigureResponse {
                 cert_programmed: true,
                 pkey_programmed: false,
+                ml_dsa_batch_programmed: false,
+                ml_dsa_enterprise_programmed: true,
             })
             .into();
         assert_eq!(
@@ -653,12 +661,16 @@ mod test {
             Some(cbor_map_options! {
                 0x01 => true,
                 0x02 => false,
+                0x03 => false,
+                0x04 => true,
             })
         );
         let response_cbor: Option<cbor::Value> =
             ResponseData::AuthenticatorVendorConfigure(AuthenticatorVendorConfigureResponse {
                 cert_programmed: false,
                 pkey_programmed: true,
+                ml_dsa_batch_programmed: false,
+                ml_dsa_enterprise_programmed: true,
             })
             .into();
         assert_eq!(
@@ -666,6 +678,8 @@ mod test {
             Some(cbor_map_options! {
                 0x01 => false,
                 0x02 => true,
+                0x03 => false,
+                0x04 => true,
             })
         );
     }

@@ -496,11 +496,8 @@ pub fn enterprise_attestation(env: &mut impl Env) -> Result<bool, Ctap2StatusCod
 
 /// Marks enterprise attestation as enabled.
 pub fn enable_enterprise_attestation(env: &mut impl Env) -> Result<(), Ctap2StatusCode> {
-    if env
-        .attestation_store()
-        .get(&attestation_store::Id::Enterprise)?
-        .is_none()
-    {
+    let id = attestation_store::Id::Enterprise;
+    if env.attestation_store().get(&id)?.is_none() && env.attestation_store().get_ml_dsa(&id)?.is_none() {
         return Err(Ctap2StatusCode::CTAP2_ERR_VENDOR_INTERNAL_ERROR);
     }
     if !enterprise_attestation(env)? {

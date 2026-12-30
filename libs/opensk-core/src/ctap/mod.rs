@@ -45,7 +45,7 @@ pub mod vendor_hid;
 use self::client_pin::{ClientPin, PinPermission};
 use self::command::{
     AuthenticatorGetAssertionParameters, AuthenticatorMakeCredentialParameters,
-    AuthenticatorVendorConfigureParameters, AuthenticatorVendorUpgradeParameters, Command,
+    AuthenticatorAttestationMaterial, AuthenticatorVendorConfigureParameters, AuthenticatorVendorUpgradeParameters, Command,
 };
 use self::config_command::process_config;
 use self::credential_id::{
@@ -59,6 +59,8 @@ use data_formats::{
     PublicKeyCredentialDescriptor, PublicKeyCredentialParameter, PublicKeyCredentialSource,
     PublicKeyCredentialType, PublicKeyCredentialUserEntity, SignatureAlgorithm,
 };
+#[cfg(feature = "ml-dsa")]
+use data_formats::ML_DSA_44_ALGORITHM;
 use self::hid::ChannelID;
 use self::large_blobs::LargeBlobs;
 use self::response::{
@@ -70,7 +72,7 @@ use self::status_code::Ctap2StatusCode;
 use self::timed_permission::TimedPermission;
 #[cfg(feature = "with_ctap1")]
 use self::timed_permission::U2fUserPresenceState;
-use crate::api::attestation_store::{self, Attestation, AttestationStore};
+use crate::api::attestation_store::{self, Attestation, AttestationStore, MlDsaAttestation};
 use crate::api::customization::Customization;
 use crate::api::firmware_protection::FirmwareProtection;
 use crate::api::upgrade_storage::UpgradeStorage;
@@ -225,6 +227,100 @@ pub fn cbor_read(encoded_cbor: &[u8]) -> Result<cbor::Value, Ctap2StatusCode> {
 fn cbor_write(value: cbor::Value, encoded_cbor: &mut Vec<u8>) -> Result<(), Ctap2StatusCode> {
     cbor::writer::write_nested(value, encoded_cbor, Some(MAX_CBOR_NESTING_DEPTH))
         .map_err(|_e| Ctap2StatusCode::CTAP2_ERR_VENDOR_INTERNAL_ERROR)
+}
+
+/// An attestation signature, with the certificate of the attestation key.
+struct SignedAttestation {
+    alg: i64,
+    signature: Vec<u8>,
+    certificate: Vec<u8>,
+}
+
+/// Upper bound of what a MakeCredential response adds to its authenticator data, attestation
+/// signature and certificate.
+const MAKE_CREDENTIAL_RESPONSE_OVERHEAD: usize = 128;
+
+#[cfg(feature = "ml-dsa")]
+const ML_DSA_44_SIGNATURE_LENGTH: usize = 2420;
+
+const ES256_MAX_SIGNATURE_LENGTH: usize = 72;
+
+/// Signs `signature_data` with the first attestation of `ids` that is provisioned and fits in a
+/// response with `auth_data_len` bytes of authenticator data, preferring ML-DSA-44 to ECDSA.
+///
+/// Returns `None` if there is none, for the credential to fall back to self-attestation.
+fn sign_attestation(
+    env: &mut impl Env,
+    ids: &[attestation_store::Id],
+    signature_data: &[u8],
+    auth_data_len: usize,
+) -> Result<Option<(attestation_store::Id, SignedAttestation)>, Ctap2StatusCode> {
+    let max_msg_size = env.customization().max_msg_size();
+    let fits = |signature_len: usize, certificate: &[u8]| {
+        auth_data_len + signature_len + certificate.len() + MAKE_CREDENTIAL_RESPONSE_OVERHEAD
+            <= max_msg_size
+    };
+    for id in ids {
+        #[cfg(feature = "ml-dsa")]
+        if let Some(attestation) = env.attestation_store().get_ml_dsa(id)? {
+            if fits(ML_DSA_44_SIGNATURE_LENGTH, &attestation.certificate) {
+                let rnd = env.rng().gen_uniform_u8x32();
+                let signature = ml_dsa::sign(
+                    ml_dsa::ParameterSet::MlDsa44,
+                    &attestation.seed,
+                    signature_data,
+                    &rnd,
+                );
+                return Ok(Some((
+                    id.clone(),
+                    SignedAttestation {
+                        alg: ML_DSA_44_ALGORITHM,
+                        signature,
+                        certificate: attestation.certificate,
+                    },
+                )));
+            }
+            continue;
+        }
+        if let Some(Attestation { private_key, certificate }) = env.attestation_store().get(id)? {
+            if fits(ES256_MAX_SIGNATURE_LENGTH, &certificate) {
+                let attestation_key = ecdsa::SecKey::from_bytes(&private_key).unwrap();
+                return Ok(Some((
+                    id.clone(),
+                    SignedAttestation {
+                        alg: SignatureAlgorithm::Es256 as i64,
+                        signature: attestation_key
+                            .sign_rfc6979::<Sha256>(signature_data)
+                            .to_asn1_der(),
+                        certificate,
+                    },
+                )));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Stores `material` as the ML-DSA-44 attestation `id` unless there is one already, and returns
+/// whether the attestation is programmed.
+fn program_ml_dsa_attestation(
+    env: &mut impl Env,
+    id: &attestation_store::Id,
+    material: Option<AuthenticatorAttestationMaterial>,
+) -> Result<bool, Ctap2StatusCode> {
+    let current_attestation = env.attestation_store().get_ml_dsa(id)?;
+    let Some(material) = material else {
+        return Ok(current_attestation.is_some());
+    };
+    // As for the ECDSA attestation, there is no error to not leak that one is already set.
+    if current_attestation.is_none() {
+        let attestation = MlDsaAttestation {
+            seed: material.private_key,
+            certificate: material.certificate,
+        };
+        env.attestation_store().set_ml_dsa(id, Some(&attestation))?;
+    }
+    Ok(true)
 }
 
 // This function is adapted from https://doc.rust-lang.org/nightly/src/core/str/mod.rs.html#2110
@@ -989,39 +1085,30 @@ impl CtapState {
         let mut signature_data = auth_data.clone();
         signature_data.extend(client_data_hash);
 
-        let attestation_id = if ep_att {
-            Some(attestation_store::Id::Enterprise)
-        } else if env.customization().use_batch_attestation() {
-            Some(attestation_store::Id::Batch)
-        } else {
-            None
-        };
-        let (alg, signature, x5c) = match attestation_id {
-            Some(id) => {
-                let Attestation {
-                    private_key,
-                    certificate,
-                } = env
-                    .attestation_store()
-                    .get(&id)?
-                    .ok_or(Ctap2StatusCode::CTAP2_ERR_VENDOR_INTERNAL_ERROR)?;
-                let attestation_key = ecdsa::SecKey::from_bytes(&private_key).unwrap();
-                (
-                    SignatureAlgorithm::Es256,
-                    attestation_key
-                        .sign_rfc6979::<Sha256>(&signature_data)
-                        .to_asn1_der(),
-                    Some(vec![certificate]),
-                )
-            }
+        let mut attestation_ids = Vec::new();
+        if ep_att {
+            attestation_ids.push(attestation_store::Id::Enterprise);
+        }
+        if env.customization().use_batch_attestation() {
+            attestation_ids.push(attestation_store::Id::Batch);
+        }
+        let attestation =
+            sign_attestation(env, &attestation_ids, &signature_data, auth_data.len())?;
+        let ep_att = matches!(attestation, Some((attestation_store::Id::Enterprise, _)));
+        let (alg, signature, x5c) = match attestation {
+            Some((_, attestation)) => (
+                attestation.alg,
+                attestation.signature,
+                Some(vec![attestation.certificate]),
+            ),
             None => (
-                private_key.signature_algorithm(),
+                private_key.signature_algorithm() as i64,
                 private_key.sign_and_encode(env, &signature_data)?,
                 None,
             ),
         };
         let attestation_statement = PackedAttestationStatement {
-            alg: alg as i64,
+            alg,
             sig: signature,
             x5c,
             ecdaa_key_id: None,
@@ -1446,7 +1533,12 @@ impl CtapState {
         params: AuthenticatorVendorConfigureParameters,
         channel: Channel,
     ) -> Result<ResponseData, Ctap2StatusCode> {
-        if params.attestation_material.is_some() || params.lockdown {
+        if params.attestation_material.is_some()
+            || params.ml_dsa_batch_attestation_material.is_some()
+            || params.ml_dsa_enterprise_attestation_material.is_some()
+            || params.aaguid.is_some()
+            || params.lockdown
+        {
             #[cfg(feature="xous")]
             {
                 check_user_presence(env, channel, Some(
@@ -1463,11 +1555,16 @@ impl CtapState {
 
         // Sanity checks
         let current_attestation = env.attestation_store().get(&attestation_id)?;
-        let response = match params.attestation_material {
-            None => AuthenticatorVendorConfigureResponse {
-                cert_programmed: current_attestation.is_some(),
-                pkey_programmed: current_attestation.is_some(),
-            },
+        if let Some(aaguid) = params.aaguid {
+            let programmed = current_attestation.is_some()
+                || env.attestation_store().get_ml_dsa(&attestation_store::Id::Batch)?.is_some()
+                || env.attestation_store().get_ml_dsa(&attestation_store::Id::Enterprise)?.is_some();
+            if !programmed {
+                storage::set_aaguid(env, &aaguid)?;
+            }
+        }
+        let ecdsa_programmed = match params.attestation_material {
+            None => current_attestation.is_some(),
             Some(data) => {
                 // We don't overwrite the attestation if it's already set. We don't return any error
                 // to not leak information.
@@ -1479,11 +1576,22 @@ impl CtapState {
                     env.attestation_store()
                         .set(&attestation_id, Some(&attestation))?;
                 }
-                AuthenticatorVendorConfigureResponse {
-                    cert_programmed: true,
-                    pkey_programmed: true,
-                }
+                true
             }
+        };
+        let response = AuthenticatorVendorConfigureResponse {
+            cert_programmed: ecdsa_programmed,
+            pkey_programmed: ecdsa_programmed,
+            ml_dsa_batch_programmed: program_ml_dsa_attestation(
+                env,
+                &attestation_store::Id::Batch,
+                params.ml_dsa_batch_attestation_material,
+            )?,
+            ml_dsa_enterprise_programmed: program_ml_dsa_attestation(
+                env,
+                &attestation_store::Id::Enterprise,
+                params.ml_dsa_enterprise_attestation_material,
+            )?,
         };
         if params.lockdown {
             // To avoid bricking the authenticator, we only allow lockdown
@@ -3413,6 +3521,9 @@ mod test {
             AuthenticatorVendorConfigureParameters {
                 lockdown: false,
                 attestation_material: None,
+                ml_dsa_batch_attestation_material: None,
+                ml_dsa_enterprise_attestation_material: None,
+                aaguid: None,
             },
             DUMMY_CHANNEL,
         );
@@ -3422,6 +3533,8 @@ mod test {
                 AuthenticatorVendorConfigureResponse {
                     cert_programmed: false,
                     pkey_programmed: false,
+                    ml_dsa_batch_programmed: false,
+                    ml_dsa_enterprise_programmed: false,
                 }
             ))
         );
@@ -3437,6 +3550,9 @@ mod test {
                     certificate: dummy_cert.to_vec(),
                     private_key: dummy_key,
                 }),
+                ml_dsa_batch_attestation_material: None,
+                ml_dsa_enterprise_attestation_material: None,
+                aaguid: None,
             },
             DUMMY_CHANNEL,
         );
@@ -3446,6 +3562,8 @@ mod test {
                 AuthenticatorVendorConfigureResponse {
                     cert_programmed: true,
                     pkey_programmed: true,
+                    ml_dsa_batch_programmed: false,
+                    ml_dsa_enterprise_programmed: false,
                 }
             ))
         );
@@ -3467,6 +3585,9 @@ mod test {
                     certificate: dummy_cert.to_vec(),
                     private_key: other_dummy_key,
                 }),
+                ml_dsa_batch_attestation_material: None,
+                ml_dsa_enterprise_attestation_material: None,
+                aaguid: None,
             },
             DUMMY_CHANNEL,
         );
@@ -3476,6 +3597,8 @@ mod test {
                 AuthenticatorVendorConfigureResponse {
                     cert_programmed: true,
                     pkey_programmed: true,
+                    ml_dsa_batch_programmed: false,
+                    ml_dsa_enterprise_programmed: false,
                 }
             ))
         );
@@ -3493,6 +3616,9 @@ mod test {
             AuthenticatorVendorConfigureParameters {
                 lockdown: true,
                 attestation_material: None,
+                ml_dsa_batch_attestation_material: None,
+                ml_dsa_enterprise_attestation_material: None,
+                aaguid: None,
             },
             DUMMY_CHANNEL,
         );
@@ -3502,6 +3628,8 @@ mod test {
                 AuthenticatorVendorConfigureResponse {
                     cert_programmed: true,
                     pkey_programmed: true,
+                    ml_dsa_batch_programmed: false,
+                    ml_dsa_enterprise_programmed: false,
                 }
             ))
         );
