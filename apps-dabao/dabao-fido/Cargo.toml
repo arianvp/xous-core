@@ -7,6 +7,8 @@ description = "FIDO2 security key for dabao"
 [dependencies]
 opensk-core = { path = "../../libs/opensk-core", features = ["xous", "with_ctap1", "ed25519", "ml-dsa", "ca"] }
 fido-attestation = { path = "../../libs/fido-attestation" }
+digest = "0.11"
+sha2 = "0.11"
 ctap-crypto = { path = "../../apps-baosec/vault2/libraries/crypto", package = "ctap-crypto-vault2" }
 bao1x-api = { path = "../../libs/bao1x-api" }
 bao1x-hal = { path = "../../libs/bao1x-hal", features = ["std"] }

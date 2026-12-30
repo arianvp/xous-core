@@ -94,6 +94,32 @@ fn chain<D: Digest>(id: &Identifier, q: u32, chain: u16, mut value: Node, from: 
     value
 }
 
+/// A hash chain of an OTS key, run from step `from` to step `to`, leaving its end in `value`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Chain {
+    pub index: u16,
+    pub value: [u8; N],
+    pub from: u8,
+    pub to: u8,
+}
+
+/// Runs each of `chains` of leaf `q` with `D`, one step at a time.
+pub fn run_chains<D: Digest>(id: &Identifier, q: u32, chains: &mut [Chain]) {
+    for c in chains {
+        c.value = chain::<D>(id, q, c.index, c.value, c.from, c.to);
+    }
+}
+
+/// SHA-256 for LMS, which may run the hash chains of a leaf, nearly all of LMS's work, its own way.
+pub trait LmsHash: Digest + Sized {
+    /// Runs each of `chains` of leaf `q`.
+    fn run_chains(id: &Identifier, q: u32, chains: &mut [Chain]) {
+        run_chains::<Self>(id, q, chains)
+    }
+}
+
+impl LmsHash for sha2::Sha256 {}
+
 /// The 34 digits that the hash chains of an OTS signature of `digest` end at, with the checksum.
 fn digits(digest: &Node) -> [u8; P] {
     let mut digits = [0; P];
@@ -125,7 +151,7 @@ pub struct SigningKey<D> {
     hash: core::marker::PhantomData<D>,
 }
 
-impl<D: Digest> SigningKey<D> {
+impl<D: LmsHash> SigningKey<D> {
     /// Computes the tree of `height` from the seed, which takes about 8,700 hashes per leaf.
     pub fn new(height: Height, id: Identifier, seed: Seed) -> Self {
         let leaves = height.leaves();
@@ -135,9 +161,10 @@ impl<D: Digest> SigningKey<D> {
             ots.update(id);
             ots.update(q.to_be_bytes());
             ots.update(D_PBLC);
-            for i in 0..P as u16 {
-                let private = Self::private(&id, &seed, q, i);
-                ots.update(chain::<D>(&id, q, i, private, 0, CHAIN_LENGTH));
+            let mut chains = Self::private_chains(&id, &seed, q, |_| CHAIN_LENGTH);
+            D::run_chains(&id, q, &mut chains);
+            for chain in &chains {
+                ots.update(chain.value);
             }
             let ots_public_key: Node = ots.finalize().as_slice().try_into().expect("the hash is 32 bytes");
             tree[(leaves + q) as usize] = leaf::<D>(&id, leaves, q, &ots_public_key);
@@ -151,6 +178,11 @@ impl<D: Digest> SigningKey<D> {
 
     fn private(id: &Identifier, seed: &Seed, q: u32, i: u16) -> Node {
         hash::<D>(&[id, &q.to_be_bytes(), &i.to_be_bytes(), &[0xff], seed])
+    }
+
+    /// The chains of leaf `q` that start at its private keys, each run to step `to(i)`.
+    fn private_chains(id: &Identifier, seed: &Seed, q: u32, to: impl Fn(usize) -> u8) -> [Chain; P] {
+        core::array::from_fn(|i| Chain { index: i as u16, value: Self::private(id, seed, q, i as u16), from: 0, to: to(i) })
     }
 
     pub fn height(&self) -> Height {
@@ -173,9 +205,11 @@ impl<D: Digest> SigningKey<D> {
         signature.extend_from_slice(&q.to_be_bytes());
         signature.extend_from_slice(&LMOTS_SHA256_N32_W8.to_be_bytes());
         signature.extend_from_slice(randomizer);
-        for (i, &digit) in digits(&digest).iter().enumerate() {
-            let private = Self::private(&self.id, &self.seed, q, i as u16);
-            signature.extend_from_slice(&chain::<D>(&self.id, q, i as u16, private, 0, digit));
+        let digits = digits(&digest);
+        let mut chains = Self::private_chains(&self.id, &self.seed, q, |i| digits[i]);
+        D::run_chains(&self.id, q, &mut chains);
+        for chain in &chains {
+            signature.extend_from_slice(&chain.value);
         }
         signature.extend_from_slice(&self.height.typecode().to_be_bytes());
         let mut r = leaves + q;
@@ -188,7 +222,7 @@ impl<D: Digest> SigningKey<D> {
 }
 
 /// Verifies an LMS signature with LMOTS_SHA256_N32_W8 (RFC 8554, algorithm 6).
-pub fn verify<D: Digest>(public_key: &[u8], message: &[u8], signature: &[u8]) -> Result<()> {
+pub fn verify<D: LmsHash>(public_key: &[u8], message: &[u8], signature: &[u8]) -> Result<()> {
     let bad_key = || "not an LMS public key with LMOTS_SHA256_N32_W8";
     if public_key.len() != PUBLIC_KEY_LENGTH || public_key[4..8] != LMOTS_SHA256_N32_W8.to_be_bytes() {
         return Err(bad_key().into());
@@ -215,8 +249,14 @@ pub fn verify<D: Digest>(public_key: &[u8], message: &[u8], signature: &[u8]) ->
     ots.update(id);
     ots.update(q.to_be_bytes());
     ots.update(D_PBLC);
-    for (i, (&digit, value)) in digits(&digest).iter().zip(chains).enumerate() {
-        ots.update(chain::<D>(&id, q, i as u16, value.try_into()?, digit, CHAIN_LENGTH));
+    let digits = digits(&digest);
+    let mut ends = [Chain { index: 0, value: [0; N], from: 0, to: CHAIN_LENGTH }; P];
+    for (i, (end, value)) in ends.iter_mut().zip(chains).enumerate() {
+        *end = Chain { index: i as u16, value: value.try_into()?, from: digits[i], to: CHAIN_LENGTH };
+    }
+    D::run_chains(&id, q, &mut ends);
+    for end in &ends {
+        ots.update(end.value);
     }
     let ots_public_key: Node = ots.finalize().as_slice().try_into()?;
 

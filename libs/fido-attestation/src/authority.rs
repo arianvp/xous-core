@@ -10,12 +10,11 @@
 //! signing, so a reset at any point can skip a leaf but never reuse one. Every signature is
 //! verified against the tree's stored public key before the certificate leaves the chip.
 
-use digest::Digest;
 
 use crate::cert::{self, Certificate, Name, Profile, Request, Time};
 use crate::delivery;
 use crate::der;
-use crate::lms::{self, Height, SigningKey};
+use crate::lms::{self, Height, LmsHash, SigningKey};
 use crate::Result;
 
 pub const HEIGHT: Height = Height::H10;
@@ -144,7 +143,7 @@ pub struct Authority<P, D> {
     active: Option<(usize, SigningKey<D>)>,
 }
 
-impl<P: Platform, D: Digest> Authority<P, D> {
+impl<P: Platform, D: LmsHash> Authority<P, D> {
     /// Loads the CA, or returns the platform if it was never configured.
     pub fn load(mut platform: P) -> Result<std::result::Result<Self, P>> {
         let encoded = read_blob(&mut platform, 0, CONFIG_SLOTS)?;
@@ -395,15 +394,16 @@ pub trait CertificateAuthority {
     ) -> std::result::Result<(Vec<u8>, Vec<u8>), Refusal>;
 }
 
-/// A [`CertificateAuthority`] with SHA-256 trees on platform `P`.
-pub enum State<P> {
+/// A [`CertificateAuthority`] on platform `P`, whose trees hash with `D`, an implementation of
+/// SHA-256.
+pub enum State<P, D = sha2::Sha256> {
     Unconfigured(P),
-    Configured(Authority<P, sha2::Sha256>),
+    Configured(Authority<P, D>),
     /// Loading or configuring failed, and the CA needs a restart to try again.
     Broken,
 }
 
-impl<P: Platform> State<P> {
+impl<P: Platform, D: LmsHash> State<P, D> {
     pub fn load(platform: P) -> Result<Self> {
         Ok(match Authority::load(platform)? {
             Ok(authority) => State::Configured(authority),
@@ -411,7 +411,7 @@ impl<P: Platform> State<P> {
         })
     }
 
-    fn authority(&mut self) -> std::result::Result<&mut Authority<P, sha2::Sha256>, Refusal> {
+    fn authority(&mut self) -> std::result::Result<&mut Authority<P, D>, Refusal> {
         match self {
             State::Configured(authority) => Ok(authority),
             _ => Err(Refusal::NotConfigured),
@@ -419,7 +419,7 @@ impl<P: Platform> State<P> {
     }
 }
 
-impl<P: Platform> CertificateAuthority for State<P> {
+impl<P: Platform, D: LmsHash> CertificateAuthority for State<P, D> {
     fn is_configured(&self) -> bool {
         matches!(self, State::Configured(_))
     }
@@ -675,7 +675,7 @@ mod tests {
 
     #[test]
     fn states_refuse_what_they_cannot_do() {
-        let mut state = State::load(MemoryPlatform::default()).unwrap();
+        let mut state = State::<_, Sha256>::load(MemoryPlatform::default()).unwrap();
         assert!(!state.is_configured());
         assert!(state.trees().unwrap().is_empty());
         assert!(matches!(state.issue(&[0; 1312], [0x42; 16], Time::from_unix(0)), Err(Refusal::NotConfigured)));
@@ -685,7 +685,7 @@ mod tests {
         assert!(state.new_batch([0x42; 16], Time::from_unix(0)).is_ok());
 
         let State::Configured(authority) = state else { panic!("not configured") };
-        let state = State::load(authority.into_platform()).unwrap();
+        let state = State::<_, Sha256>::load(authority.into_platform()).unwrap();
         assert!(state.is_configured());
     }
 
