@@ -442,7 +442,9 @@ pub(crate) fn composite_handler(_irq_no: usize, arg: *mut usize) {
         if usb.csr.rf(IMAN_IE) != 0 {
             usb.csr.wo(IMAN, usb.csr.ms(IMAN_IE, 1) | usb.csr.ms(IMAN_IP, 1));
         }
-    } else if (pending & SW_IRQ_MASK) != 0 {
+    }
+    // Both bits may be pending at once, and both were cleared above.
+    if (pending & SW_IRQ_MASK) != 0 {
         let composite = usb.class.borrow_mut();
         match usb.irq_req.take() {
             Some(UsbIrqReq::FidoTx) => {
