@@ -1,0 +1,31 @@
+[package]
+name = "dabao-fido"
+version = "0.1.0"
+edition = "2021"
+description = "FIDO2 security key for dabao"
+
+[dependencies]
+opensk-core = { path = "../../libs/opensk-core", features = ["xous", "with_ctap1", "ed25519", "ml-dsa"] }
+ctap-crypto = { path = "../../apps-baosec/vault2/libraries/crypto", package = "ctap-crypto-vault2" }
+bao1x-api = { path = "../../libs/bao1x-api" }
+bao1x-hal = { path = "../../libs/bao1x-hal", features = ["std"] }
+bao1x-hal-service = { path = "../../services/bao1x-hal-service" }
+bio-lib = { path = "../../libs/bio-lib", features = ["captouch"] }
+keystore = { path = "../../services/keystore", features = ["board-dabao"] }
+usb-bao1x = { path = "../../services/usb-bao1x" }
+arbitrary-int = "1.2"
+log = "0.4.14"
+log-server = { package = "xous-api-log", version = "0.1.71" }
+xous = "0.9.71"
+xous-names = { package = "xous-api-names", version = "0.9.73" }
+utralib = { version = "0.1.27", optional = true, default-features = false }
+
+[features]
+bao1x = ["utralib/bao1x"]
+board-dabao = [
+    "bao1x-hal/board-dabao",
+    "bao1x-hal-service/board-dabao",
+    "ctap-crypto/board-dabao",
+    "usb-bao1x/board-dabao",
+]
+default = []

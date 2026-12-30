@@ -63,3 +63,6 @@ pub const APP_BIO_PINS_INDEX: usize = 1;
 pub const APP_BIO_CODE_VALID: usize = 2;
 // total length is 0xf00 = 120 slots
 pub const APP_BIO_CODE_INDICES: core::ops::Range<usize> = 3..123;
+
+// offsets into the application slot range for the FIDO2 credential store of dabao-fido
+pub const APP_FIDO_INDICES: core::ops::Range<usize> = 128..1536;
