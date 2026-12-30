@@ -40,6 +40,10 @@ ctap-crypto = { path = "./libraries/crypto", package = "ctap-crypto-vault2" }
 cbor = { path = "./libraries/cbor", package = "cbor-vault2" }
 persistent_store = { path = "../../apps/vault/libraries/persistent_store" }
 ed25519-compact = { version = "1", default-features = false, optional = true }
+ml-dsa = { version = "0.1.3", default-features = false, features = [
+    "alloc",
+    "zeroize",
+], optional = true }
 rand = { version = "0.8.5", optional = true }
 
 # ux formatting
@@ -97,9 +101,11 @@ osk-upgrade = [
 xous = [
 ] # marks xous-specific code segments deep inside the CTAP crate. Mostly to help evaluate if a patch is even feasible in the future.
 ed25519 = ["ed25519-compact"]
+ml-dsa = ["dep:ml-dsa"]
 default = [
     "with_ctap1",
     "ed25519",
+    "ml-dsa",
     "xous",
     "vault-testing", # testing removed for release tag
 ]

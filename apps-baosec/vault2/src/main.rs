@@ -85,6 +85,10 @@ pub struct SelectedEntry {
     pub mode: VaultMode,
 }
 
+/// ML-DSA key expansion and signing keep their working polynomials on the stack: ML-DSA-65
+/// alone needs about 170 KiB, more than the default thread stack.
+const CTAP_STACK_SIZE: usize = 512 * 1024;
+
 fn main() -> ! {
     log_server::init_wait().unwrap();
     log::set_max_level(log::LevelFilter::Info);
@@ -226,7 +230,7 @@ fn main() -> ! {
     let actions_conn = xous::connect(actions_sid).unwrap();
 
     // spawn the FIDO2 USB handler
-    let _ = thread::spawn({
+    let _ = thread::Builder::new().stack_size(CTAP_STACK_SIZE).spawn({
         let allow_host = allow_host.clone();
         let opensk_mutex = opensk_mutex.clone();
         let conn = conn.clone();
@@ -332,7 +336,8 @@ fn main() -> ! {
                 }
             }
         }
-    });
+    })
+    .expect("couldn't spawn the FIDO2 thread");
 
     let menu_sid = xous::create_server().unwrap();
     let menu_mgr = submenu::create_submenu(conn, actions_conn, menu_sid);

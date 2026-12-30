@@ -14,7 +14,11 @@
 // limitations under the License.
 
 use crate::api::key_store::KeyStore;
-use crate::ctap::data_formats::{extract_array, extract_byte_string, CoseKey, SignatureAlgorithm};
+use crate::ctap::data_formats::{
+    extract_array, extract_byte_string, CoseKey, CredentialPublicKey, SignatureAlgorithm,
+};
+#[cfg(feature = "ml-dsa")]
+use crate::ctap::ml_dsa::{self, ParameterSet};
 use crate::ctap::status_code::Ctap2StatusCode;
 use crate::env::Env;
 use std::vec;
@@ -84,6 +88,8 @@ pub enum PrivateKey {
     Ecdsa([u8; 32]),
     #[cfg(feature = "ed25519")]
     Ed25519(ed25519_compact::SecretKey),
+    #[cfg(feature = "ml-dsa")]
+    MlDsa(ParameterSet, [u8; ml_dsa::SEED_LEN]),
 }
 
 impl PrivateKey {
@@ -101,6 +107,14 @@ impl PrivateKey {
             SignatureAlgorithm::Eddsa => {
                 let bytes = env.rng().gen_uniform_u8x32();
                 Self::new_ed25519_from_bytes(&bytes).unwrap()
+            }
+            #[cfg(feature = "ml-dsa")]
+            SignatureAlgorithm::MlDsa44 => {
+                PrivateKey::MlDsa(ParameterSet::MlDsa44, env.rng().gen_uniform_u8x32())
+            }
+            #[cfg(feature = "ml-dsa")]
+            SignatureAlgorithm::MlDsa65 => {
+                PrivateKey::MlDsa(ParameterSet::MlDsa65, env.rng().gen_uniform_u8x32())
             }
             SignatureAlgorithm::Unknown => unreachable!(),
         }
@@ -130,6 +144,14 @@ impl PrivateKey {
         Some(Self::Ed25519(ed25519_compact::KeyPair::from_seed(seed).sk))
     }
 
+    #[cfg(feature = "ml-dsa")]
+    pub fn new_ml_dsa_from_bytes(params: ParameterSet, bytes: &[u8]) -> Option<Self> {
+        if bytes.len() != ml_dsa::SEED_LEN {
+            return None;
+        }
+        Some(PrivateKey::MlDsa(params, *array_ref!(bytes, 0, ml_dsa::SEED_LEN)))
+    }
+
     /// Returns the ECDSA private key.
     pub fn ecdsa_key(&self, env: &mut impl Env) -> Result<ecdsa::SecKey, Ctap2StatusCode> {
         match self {
@@ -140,13 +162,18 @@ impl PrivateKey {
     }
 
     /// Returns the corresponding public key.
-    pub fn get_pub_key(&self, env: &mut impl Env) -> Result<CoseKey, Ctap2StatusCode> {
+    pub fn get_pub_key(&self, env: &mut impl Env) -> Result<CredentialPublicKey, Ctap2StatusCode> {
         Ok(match self {
             PrivateKey::Ecdsa(ecdsa_seed) => {
-                CoseKey::from(ecdsa_key_from_seed(env, ecdsa_seed)?.genpk())
+                CoseKey::from(ecdsa_key_from_seed(env, ecdsa_seed)?.genpk()).into()
             }
             #[cfg(feature = "ed25519")]
-            PrivateKey::Ed25519(ed25519_key) => CoseKey::from(ed25519_key.public_key()),
+            PrivateKey::Ed25519(ed25519_key) => CoseKey::from(ed25519_key.public_key()).into(),
+            #[cfg(feature = "ml-dsa")]
+            PrivateKey::MlDsa(params, seed) => CredentialPublicKey::Akp {
+                algorithm: self.signature_algorithm() as i64,
+                public_key: ml_dsa::public_key(*params, seed),
+            },
         })
     }
 
@@ -162,6 +189,11 @@ impl PrivateKey {
                 .to_asn1_der(),
             #[cfg(feature = "ed25519")]
             PrivateKey::Ed25519(ed25519_key) => ed25519_key.sign(message, None).to_vec(),
+            #[cfg(feature = "ml-dsa")]
+            PrivateKey::MlDsa(params, seed) => {
+                let rnd = env.rng().gen_uniform_u8x32();
+                ml_dsa::sign(*params, seed, message, &rnd)
+            }
         })
     }
 
@@ -171,6 +203,10 @@ impl PrivateKey {
             PrivateKey::Ecdsa(_) => SignatureAlgorithm::Es256,
             #[cfg(feature = "ed25519")]
             PrivateKey::Ed25519(_) => SignatureAlgorithm::Eddsa,
+            #[cfg(feature = "ml-dsa")]
+            PrivateKey::MlDsa(ParameterSet::MlDsa44, _) => SignatureAlgorithm::MlDsa44,
+            #[cfg(feature = "ml-dsa")]
+            PrivateKey::MlDsa(ParameterSet::MlDsa65, _) => SignatureAlgorithm::MlDsa65,
         }
     }
 
@@ -180,6 +216,8 @@ impl PrivateKey {
             PrivateKey::Ecdsa(ecdsa_seed) => ecdsa_seed.to_vec(),
             #[cfg(feature = "ed25519")]
             PrivateKey::Ed25519(ed25519_key) => ed25519_key.seed().to_vec(),
+            #[cfg(feature = "ml-dsa")]
+            PrivateKey::MlDsa(_, seed) => seed.to_vec(),
         }
     }
 }
@@ -215,6 +253,12 @@ impl TryFrom<cbor::Value> for PrivateKey {
                 .ok_or(Ctap2StatusCode::CTAP2_ERR_INVALID_CBOR),
             #[cfg(feature = "ed25519")]
             SignatureAlgorithm::Eddsa => PrivateKey::new_ed25519_from_bytes(&key_bytes)
+                .ok_or(Ctap2StatusCode::CTAP2_ERR_INVALID_CBOR),
+            #[cfg(feature = "ml-dsa")]
+            SignatureAlgorithm::MlDsa44 => PrivateKey::new_ml_dsa_from_bytes(ParameterSet::MlDsa44, &key_bytes)
+                .ok_or(Ctap2StatusCode::CTAP2_ERR_INVALID_CBOR),
+            #[cfg(feature = "ml-dsa")]
+            SignatureAlgorithm::MlDsa65 => PrivateKey::new_ml_dsa_from_bytes(ParameterSet::MlDsa65, &key_bytes)
                 .ok_or(Ctap2StatusCode::CTAP2_ERR_INVALID_CBOR),
             _ => Err(Ctap2StatusCode::CTAP2_ERR_INVALID_CBOR),
         }
@@ -339,7 +383,7 @@ mod test {
         let public_key = ecdsa_key.genpk();
         assert_eq!(
             private_key.get_pub_key(&mut env),
-            Ok(CoseKey::from(public_key))
+            Ok(CredentialPublicKey::from(CoseKey::from(public_key)))
         );
     }
 
@@ -413,6 +457,47 @@ mod test {
     #[cfg(feature = "ed25519")]
     fn test_ed25519_private_key_from_bad_cbor() {
         test_private_key_from_bad_cbor(SignatureAlgorithm::Eddsa);
+    }
+
+    #[cfg(feature = "ml-dsa")]
+    const ML_DSA_ALGORITHMS: [(SignatureAlgorithm, ParameterSet, usize); 2] = [
+        (SignatureAlgorithm::MlDsa44, ParameterSet::MlDsa44, 1312),
+        (SignatureAlgorithm::MlDsa65, ParameterSet::MlDsa65, 1952),
+    ];
+
+    #[test]
+    #[cfg(feature = "ml-dsa")]
+    fn test_new_ml_dsa_from_bytes() {
+        let mut env = TestEnv::new();
+        for (algorithm, params, _) in ML_DSA_ALGORITHMS {
+            let private_key = PrivateKey::new(&mut env, algorithm);
+            let key_bytes = private_key.to_bytes();
+            assert_eq!(key_bytes.len(), ml_dsa::SEED_LEN);
+            assert_eq!(PrivateKey::new_ml_dsa_from_bytes(params, &key_bytes), Some(private_key));
+            assert_eq!(PrivateKey::new_ml_dsa_from_bytes(params, &[0x55; 31]), None);
+            assert_eq!(PrivateKey::new_ml_dsa_from_bytes(params, &[0x55; 33]), None);
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "ml-dsa")]
+    fn test_ml_dsa_private_key() {
+        let mut env = TestEnv::new();
+        for (algorithm, _, public_key_len) in ML_DSA_ALGORITHMS {
+            test_private_key_signature_algorithm(algorithm);
+            test_private_key_from_to_cbor(algorithm);
+            test_private_key_from_bad_cbor(algorithm);
+
+            let private_key = PrivateKey::new(&mut env, algorithm);
+            match private_key.get_pub_key(&mut env).unwrap() {
+                CredentialPublicKey::Akp { algorithm: alg, public_key } => {
+                    assert_eq!(alg, algorithm as i64);
+                    assert_eq!(public_key.len(), public_key_len);
+                }
+                other => panic!("unexpected public key {:?}", other),
+            }
+            assert!(private_key.ecdsa_key(&mut env).is_err());
+        }
     }
 
     #[test]
