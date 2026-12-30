@@ -1,0 +1,41 @@
+[package]
+name = "opensk-core"
+version = "0.1.0"
+edition = "2021"
+description = "OpenSK's CTAP implementation, adapted to run on Xous"
+license = "Apache-2.0"
+
+[dependencies]
+log = "0.4.14"
+arrayref = "0.3.6"
+byteorder = { version = "1.4.3", default-features = false }
+subtle = { version = "2.5.0", features = ["core_hint_black_box"] }
+locales = { path = "../../locales" }
+ctap-crypto = { path = "../../apps-baosec/vault2/libraries/crypto", package = "ctap-crypto-vault2" }
+cbor = { path = "../../apps-baosec/vault2/libraries/cbor", package = "cbor-vault2" }
+persistent_store = { path = "../../apps/vault/libraries/persistent_store" }
+ed25519-compact = { version = "1", default-features = false, optional = true }
+ml-dsa = { version = "0.1.3", default-features = false, features = [
+    "alloc",
+    "zeroize",
+], optional = true }
+
+[dev-dependencies]
+enum-iterator = "0.6.0"
+
+[features]
+board-baosec = ["persistent_store/board-baosec", "ctap-crypto/board-baosec"]
+hosted-baosec = ["ctap-crypto/hosted-baosec"]
+
+with_ctap1 = ["ctap-crypto/with_ctap1"]
+ed25519 = ["ed25519-compact"]
+ml-dsa = ["dep:ml-dsa"]
+vendor_hid = []
+std = []
+fuzz = []
+debug_ctap = []
+autotest = []
+vault-testing = []
+# marks xous-specific code segments deep inside the CTAP code
+xous = []
+default = []

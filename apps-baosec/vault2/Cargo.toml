@@ -36,14 +36,10 @@ xous-usb-hid = { git = "https://github.com/betrusted-io/xous-usb-hid.git", branc
 keystore = { path = "../../services/keystore" }
 
 # opensk
+opensk-core = { path = "../../libs/opensk-core" }
 ctap-crypto = { path = "./libraries/crypto", package = "ctap-crypto-vault2" }
 cbor = { path = "./libraries/cbor", package = "cbor-vault2" }
 persistent_store = { path = "../../apps/vault/libraries/persistent_store" }
-ed25519-compact = { version = "1", default-features = false, optional = true }
-ml-dsa = { version = "0.1.3", default-features = false, features = [
-    "alloc",
-    "zeroize",
-], optional = true }
 rand = { version = "0.8.5", optional = true }
 
 # ux formatting
@@ -79,6 +75,7 @@ board-baosec = [
     "usb-bao1x/board-baosec",
     "persistent_store/board-baosec",
     "ctap-crypto/board-baosec",
+    "opensk-core/board-baosec",
 ]
 hosted-baosec = [
     "bao1x-emu",
@@ -86,22 +83,24 @@ hosted-baosec = [
     "ux-api/hosted-baosec",
     "usb-bao1x/hosted-baosec",
     "ctap-crypto/hosted-baosec",
+    "opensk-core/hosted-baosec",
 ]
 
-with_ctap1 = ["ctap-crypto/with_ctap1"]
-vendor_hid = []
-std = []
-fuzz = []
-debug_ctap = []
-autotest = []
+with_ctap1 = ["ctap-crypto/with_ctap1", "opensk-core/with_ctap1"]
+vendor_hid = ["opensk-core/vendor_hid"]
+std = ["opensk-core/std"]
+fuzz = ["opensk-core/fuzz"]
+debug_ctap = ["opensk-core/debug_ctap"]
+autotest = ["opensk-core/autotest"]
 multireset = [] # allows credential reset more than once per boot
-vault-testing = []
+vault-testing = ["opensk-core/vault-testing"]
 osk-upgrade = [
 ] # placeholder to select out OpenSK's "vendor upgrade" over HID, which we don't use because we have our own upgrade path.
 xous = [
+    "opensk-core/xous",
 ] # marks xous-specific code segments deep inside the CTAP crate. Mostly to help evaluate if a patch is even feasible in the future.
-ed25519 = ["ed25519-compact"]
-ml-dsa = ["dep:ml-dsa"]
+ed25519 = ["opensk-core/ed25519"]
+ml-dsa = ["opensk-core/ml-dsa"]
 default = [
     "with_ctap1",
     "ed25519",

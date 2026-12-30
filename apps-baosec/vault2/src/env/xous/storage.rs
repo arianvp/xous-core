@@ -13,7 +13,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::env::UpgradeStorage;
+use crate::api::upgrade_storage::UpgradeStorage;
 use persistent_store::{Storage, StorageIndex, StorageResult};
 use std::borrow::Cow;
 
