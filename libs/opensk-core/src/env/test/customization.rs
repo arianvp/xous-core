@@ -42,6 +42,10 @@ impl TestCustomization {
         self.allows_pin_protocol_v1 = is_allowed;
     }
 
+    pub fn set_use_batch_attestation(&mut self, use_batch_attestation: bool) {
+        self.use_batch_attestation = use_batch_attestation;
+    }
+
     pub fn setup_enterprise_attestation(
         &mut self,
         mode: Option<EnterpriseAttestationMode>,

@@ -17,6 +17,27 @@ const FIDO_USAGE_PAGE: [u8; 3] = [0x06, 0xD0, 0xF1];
 /// The INFO command of the attestation CA of dabao-fido.
 pub const CA_INFO: u8 = 0x60;
 
+/// Something that answers CTAP2 commands, such as a [`Device`].
+pub trait Ctap {
+    /// Sends `command` with the CBOR `parameters`, and returns the CBOR of a successful response.
+    fn cbor(&mut self, command: u8, parameters: &[u8]) -> Result<Vec<u8>>;
+}
+
+impl Ctap for Device {
+    fn cbor(&mut self, command: u8, parameters: &[u8]) -> Result<Vec<u8>> {
+        Device::cbor(self, command, parameters)
+    }
+}
+
+/// The CBOR of a CTAP2 response that starts with a status byte, if the status is success.
+pub fn status(response: Vec<u8>) -> Result<Vec<u8>> {
+    match response.split_first() {
+        Some((0, cbor)) => Ok(cbor.to_vec()),
+        Some((&status, _)) => Err(format!("CTAP2 error {status:#04x} ({})", status_name(status)).into()),
+        None => Err("empty CTAP2 response".into()),
+    }
+}
+
 pub struct Device {
     file: File,
     cid: [u8; 4],
@@ -94,12 +115,7 @@ impl Device {
     /// Sends the CTAP2 command `command` with the CBOR `parameters`, and returns the CBOR of
     /// its response.
     pub fn cbor(&mut self, command: u8, parameters: &[u8]) -> Result<Vec<u8>> {
-        let response = self.transact(CMD_CBOR, &[&[command][..], parameters].concat())?;
-        match response.split_first() {
-            Some((0, cbor)) => Ok(cbor.to_vec()),
-            Some((&status, _)) => Err(format!("CTAP2 error {status:#04x} ({})", status_name(status)).into()),
-            None => Err("empty CTAP2 response".into()),
-        }
+        status(self.transact(CMD_CBOR, &[&[command][..], parameters].concat())?)
     }
 
     fn transact(&mut self, command: u8, payload: &[u8]) -> Result<Vec<u8>> {

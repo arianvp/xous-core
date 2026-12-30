@@ -2995,12 +2995,12 @@ dependencies = [
 name = "fido-attestation-ca"
 version = "0.1.0"
 dependencies = [
- "cbor-vault2",
  "ciborium",
  "fido-attestation",
  "getrandom 0.4.3",
  "lms-signature",
  "ml-dsa",
+ "opensk-core",
  "sha2 0.11.0",
  "signature 3.0.0",
 ]

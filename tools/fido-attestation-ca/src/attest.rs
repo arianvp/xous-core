@@ -82,6 +82,7 @@ pub fn verify_ml_dsa<P: MlDsaParams>(public_key: &[u8], message: &[u8], signatur
     }
 }
 
+#[derive(Debug)]
 pub enum Attestation {
     SelfAttestation { verified: bool },
     Certified { enterprise: bool, issuer: String },
