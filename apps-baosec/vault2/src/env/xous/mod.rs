@@ -8,12 +8,11 @@ use ctap_crypto::rng256::XousRng256;
 use locales::t;
 use modals::Modals;
 use num_traits::*;
-use persistent_store::Store;
 use xous::try_send_message;
 use xous_names::XousNames;
 use xous_usb_hid::device::fido::*;
 
-pub use self::storage::XousStorage;
+pub use self::storage::{PddbStore, XousStorage};
 use crate::KEEPALIVE_DELAY_MS;
 use crate::api::attestation_store::AttestationStore;
 use crate::api::connection::{HidConnection, SendOrRecvError, SendOrRecvResult, SendOrRecvStatus};
@@ -87,7 +86,7 @@ enum Ctap1TimeoutOp {
 }
 pub struct XousEnv {
     rng: XousRng256,
-    store: Store<XousStorage>,
+    store: PddbStore,
     main_connection: XousHidConnection,
     #[cfg(feature = "vendor_hid")]
     vendor_connection: XousHidConnection,
@@ -101,8 +100,7 @@ impl XousEnv {
     /// Blocks until the PDDB is mounted
     pub fn new(conn: xous::CID) -> Self {
         // We rely on `take_storage` to ensure that this function is called only once.
-        let storage = XousStorage {};
-        let store = Store::new(storage).ok().unwrap();
+        let store = PddbStore::new();
         let xns = XousNames::new().unwrap();
         let ctap1_sid = xous::create_server().unwrap();
         let ctap1_cid = xous::connect(ctap1_sid).unwrap();
@@ -815,7 +813,7 @@ impl Env for XousEnv {
     type HidConnection = XousHidConnection;
     type KeyStore = Self;
     type Rng = XousRng256;
-    type Storage = XousStorage;
+    type Store = PddbStore;
     type UpgradeStorage = XousUpgradeStorage;
     type UserPresence = Self;
     type Write = Console;
@@ -824,7 +822,7 @@ impl Env for XousEnv {
 
     fn user_presence(&mut self) -> &mut Self::UserPresence { self }
 
-    fn store(&mut self) -> &mut Store<Self::Storage> { &mut self.store }
+    fn store(&mut self) -> &mut PddbStore { &mut self.store }
 
     fn key_store(&mut self) -> &mut Self { self }
 

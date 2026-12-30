@@ -34,7 +34,8 @@ use std::vec::Vec;
 use arrayref::array_ref;
 use core::cmp;
 use core::convert::TryInto;
-use persistent_store::{fragment, StoreUpdate};
+use crate::api::kv_store::{KeyValueStore, StoreError, StoreUpdate};
+use crate::ctap::fragment;
 use ctap_crypto::rng256::Rng256;
 use cbor::cbor_array_vec;
 
@@ -50,7 +51,7 @@ struct PinProperties {
 /// Initializes the store by creating missing objects.
 pub fn init(env: &mut impl Env) -> Result<(), Ctap2StatusCode> {
     // Generate and store the CredRandom secrets if they are missing.
-    if env.store().find_handle(key::CRED_RANDOM_SECRET)?.is_none() {
+    if env.store().find(key::CRED_RANDOM_SECRET)?.is_none() {
         let cred_random_with_uv = env.rng().gen_uniform_u8x32();
         let cred_random_without_uv = env.rng().gen_uniform_u8x32();
         let mut cred_random = Vec::with_capacity(64);
@@ -59,7 +60,7 @@ pub fn init(env: &mut impl Env) -> Result<(), Ctap2StatusCode> {
         env.store().insert(key::CRED_RANDOM_SECRET, &cred_random)?;
     }
 
-    if env.store().find_handle(key::AAGUID)?.is_none() {
+    if env.store().find(key::AAGUID)?.is_none() {
         set_aaguid(env, key_material::AAGUID)?;
     }
     Ok(())
@@ -208,8 +209,8 @@ pub fn update_credential(
 /// Returns the number of credentials.
 pub fn count_credentials(env: &mut impl Env) -> Result<usize, Ctap2StatusCode> {
     let mut count = 0;
-    for handle in env.store().iter()? {
-        count += key::CREDENTIALS.contains(&handle?.get_key()) as usize;
+    for key in env.store().keys()? {
+        count += key::CREDENTIALS.contains(&key) as usize;
     }
     Ok(count)
 }
@@ -532,9 +533,8 @@ pub fn toggle_always_uv(env: &mut impl Env) -> Result<(), Ctap2StatusCode> {
     }
 }
 
-impl From<persistent_store::StoreError> for Ctap2StatusCode {
-    fn from(error: persistent_store::StoreError) -> Ctap2StatusCode {
-        use persistent_store::StoreError;
+impl From<StoreError> for Ctap2StatusCode {
+    fn from(error: StoreError) -> Ctap2StatusCode {
         match error {
             // This error is expected. The store is full.
             StoreError::NoCapacity => Ctap2StatusCode::CTAP2_ERR_KEY_STORE_FULL,
@@ -555,10 +555,10 @@ impl From<persistent_store::StoreError> for Ctap2StatusCode {
 /// Iterator for credentials.
 pub struct IterCredentials<'a, E: Env> {
     /// The store being iterated.
-    store: &'a persistent_store::Store<E::Storage>,
+    store: &'a E::Store,
 
-    /// The store iterator.
-    iter: persistent_store::StoreIter<'a>,
+    /// The keys left to visit.
+    keys: std::vec::IntoIter<usize>,
 
     /// The iteration result.
     ///
@@ -570,13 +570,14 @@ pub struct IterCredentials<'a, E: Env> {
 impl<'a, E: Env> IterCredentials<'a, E> {
     /// Creates a credential iterator.
     fn new(
-        store: &'a persistent_store::Store<E::Storage>,
+        store: &'a E::Store,
         result: &'a mut Result<(), Ctap2StatusCode>,
     ) -> Result<Self, Ctap2StatusCode> {
-        let iter = store.iter()?;
+        let mut keys = store.keys()?;
+        keys.sort_unstable();
         Ok(IterCredentials {
             store,
-            iter,
+            keys: keys.into_iter(),
             result,
         })
     }
@@ -601,13 +602,11 @@ impl<'a, E: Env> Iterator for IterCredentials<'a, E> {
         if self.result.is_err() {
             return None;
         }
-        while let Some(next) = self.iter.next() {
-            let handle = self.unwrap(next.ok())?;
-            let key = handle.get_key();
+        while let Some(key) = self.keys.next() {
             if !key::CREDENTIALS.contains(&key) {
                 continue;
             }
-            let value = self.unwrap(handle.get_value(self.store).ok())?;
+            let value = self.unwrap(self.store.find(key).ok().flatten())?;
             let credential = self.unwrap(deserialize_credential(&value))?;
             return Some((key, credential));
         }

@@ -4902,7 +4902,6 @@ dependencies = [
  "locales",
  "log",
  "ml-dsa",
- "persistent_store",
  "subtle",
 ]
 

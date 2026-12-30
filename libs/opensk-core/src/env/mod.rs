@@ -18,21 +18,19 @@ use crate::api::connection::HidConnection;
 use crate::api::customization::Customization;
 use crate::api::firmware_protection::FirmwareProtection;
 use crate::api::key_store::KeyStore;
+use crate::api::kv_store::KeyValueStore;
 use crate::api::upgrade_storage::UpgradeStorage;
 use crate::api::user_presence::UserPresence;
-use persistent_store::{Storage, Store};
 use ctap_crypto::rng256::Rng256;
 
 #[cfg(feature = "std")]
 pub mod test;
-#[cfg(not(feature="xous"))]
-pub mod tock;
 
 /// Describes what CTAP needs to function.
 pub trait Env {
     type Rng: Rng256;
     type UserPresence: UserPresence;
-    type Storage: Storage;
+    type Store: KeyValueStore;
     type KeyStore: KeyStore;
     type UpgradeStorage: UpgradeStorage;
     type FirmwareProtection: FirmwareProtection;
@@ -43,7 +41,7 @@ pub trait Env {
 
     fn rng(&mut self) -> &mut Self::Rng;
     fn user_presence(&mut self) -> &mut Self::UserPresence;
-    fn store(&mut self) -> &mut Store<Self::Storage>;
+    fn store(&mut self) -> &mut Self::Store;
     fn key_store(&mut self) -> &mut Self::KeyStore;
     fn attestation_store(&mut self) -> &mut Self::AttestationStore;
 

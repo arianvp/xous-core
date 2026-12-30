@@ -1,5 +1,5 @@
 use std::vec::Vec;
-use persistent_store::{StoreError, StoreUpdate};
+use crate::api::kv_store::{KeyValueStore, StoreError, StoreUpdate};
 
 use crate::env::Env;
 

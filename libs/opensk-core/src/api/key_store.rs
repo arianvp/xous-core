@@ -15,7 +15,7 @@
 
 use std::vec::Vec;
 use ctap_crypto::ecdsa::SecKey;
-use persistent_store::StoreError;
+use crate::api::kv_store::{KeyValueStore, StoreError};
 use ctap_crypto::rng256::Rng256;
 
 use crate::env::Env;
