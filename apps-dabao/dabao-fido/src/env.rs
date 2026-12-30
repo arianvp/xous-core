@@ -13,6 +13,7 @@ use opensk_core::api::kv_store::{StoreError, StoreResult};
 use opensk_core::api::upgrade_storage::{StorageResult, UpgradeStorage};
 use opensk_core::api::user_presence::{UserPresence, UserPresenceError, UserPresenceResult};
 use opensk_core::ctap::U2F_UP_PROMPT_TIMEOUT;
+use opensk_core::ctap::data_formats::EnterpriseAttestationMode;
 use opensk_core::ctap::hid::{CtapHid, KeepaliveStatus};
 use opensk_core::env::Env;
 use usb_bao1x::RawFidoReport;
@@ -24,10 +25,31 @@ const CUSTOMIZATION: CustomizationImpl = CustomizationImpl {
     // The counter would be rewritten on every assertion. A counter that stays 0 tells relying
     // parties that the authenticator does not keep one.
     use_signature_counter: false,
+    // Falls back to self-attestation until a batch attestation is provisioned.
+    use_batch_attestation: true,
     max_supported_resident_keys: 50,
     max_large_blob_array_size: 1024,
     ..DEFAULT_CUSTOMIZATION
 };
+
+/// The relying party IDs that may ask for enterprise attestation, separated by commas. Enterprise
+/// attestation is off without any.
+const ENTERPRISE_RP_IDS: Option<&str> = option_env!("DABAO_FIDO_ENTERPRISE_RP_IDS");
+
+fn customization() -> CustomizationImpl {
+    let rp_ids: Vec<&'static str> = ENTERPRISE_RP_IDS
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|rp_id| !rp_id.is_empty())
+        .collect();
+    CustomizationImpl {
+        enterprise_attestation_mode: (!rp_ids.is_empty())
+            .then_some(EnterpriseAttestationMode::VendorFacilitated),
+        enterprise_rp_id_list: rp_ids.leak(),
+        ..CUSTOMIZATION
+    }
+}
 
 /// The keystore's application slots reserved for dabao-fido, sealed with the keystore's AES-KWP.
 pub struct KeystoreSlots {
@@ -96,6 +118,7 @@ pub struct DabaoEnv {
     connection: DabaoHidConnection,
     touch: TouchSensor,
     pending_ctap1: Option<PendingCtap1>,
+    customization: CustomizationImpl,
 }
 
 impl DabaoEnv {
@@ -114,6 +137,7 @@ impl DabaoEnv {
             connection: DabaoHidConnection { endpoint: usb_bao1x::UsbHid::new() },
             touch: TouchSensor::start(),
             pending_ctap1: None,
+            customization: customization(),
         }
     }
 
@@ -197,10 +221,11 @@ impl AttestationStore for DabaoEnv {
         &mut self,
         id: &attestation_store::Id,
     ) -> Result<Option<attestation_store::Attestation>, attestation_store::Error> {
-        if !matches!(id, attestation_store::Id::Batch) {
-            return Err(attestation_store::Error::NoSupport);
+        match id {
+            attestation_store::Id::Batch => attestation_store::helper_get(self),
+            // Enterprise attestation is ML-DSA only.
+            attestation_store::Id::Enterprise => Ok(None),
         }
-        attestation_store::helper_get(self)
     }
 
     fn set(
@@ -212,6 +237,21 @@ impl AttestationStore for DabaoEnv {
             return Err(attestation_store::Error::NoSupport);
         }
         attestation_store::helper_set(self, attestation)
+    }
+
+    fn get_ml_dsa(
+        &mut self,
+        id: &attestation_store::Id,
+    ) -> Result<Option<attestation_store::MlDsaAttestation>, attestation_store::Error> {
+        attestation_store::ml_dsa_helper_get(self, id)
+    }
+
+    fn set_ml_dsa(
+        &mut self,
+        id: &attestation_store::Id,
+        attestation: Option<&attestation_store::MlDsaAttestation>,
+    ) -> Result<(), attestation_store::Error> {
+        attestation_store::ml_dsa_helper_set(self, id, attestation)
     }
 }
 
@@ -286,7 +326,7 @@ impl Env for DabaoEnv {
     }
 
     fn customization(&self) -> &Self::Customization {
-        &CUSTOMIZATION
+        &self.customization
     }
 
     fn main_hid_connection(&mut self) -> &mut Self::HidConnection {
