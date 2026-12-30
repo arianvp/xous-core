@@ -145,7 +145,6 @@ members = [
   "services/swaptest2",
   "apps-dabao/bio-stream",
   "apps-dabao/dabao-fido",
-  "apps-dabao/dabao-ca",
   "bao1x-boot/slh-dsa-bao1x",
   "primordial",
 ]

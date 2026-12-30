@@ -1,4 +1,4 @@
-//! The ML-DSA-87 root of post-quantum FIDO attestation, and a tool to configure dabao-ca chips,
+//! The ML-DSA-87 root of post-quantum FIDO attestation, and a tool to make dabao-fido keys CAs,
 //! certify their LMS trees, have them issue ML-DSA-44 attestation certificates, provision those
 //! into an OpenSK-based authenticator, and check its registrations.
 
@@ -39,11 +39,12 @@ usage:
       Creates an ML-DSA-87 root key, DIR/root.seed, and its certificate, DIR/root.der.
   fido-attestation-ca configure-ca --org ORG --country CC --aaguid HEX... [--trees N]
                                     [--ca-cn NAME] [--cn NAME] [--ca-issuers URL] [--ca-device PATH]
-      Configures a dabao-ca chip, once: it generates N LMS trees of 1024 leaves (8 by default),
-      and certifies attestation keys with these AAGUIDs, for subject CN NAME (default
-      \"ORG FIDO Attestation\"). --ca-issuers is the URL that certify-ca's bundle is served at.
+      Makes a dabao-fido key a CA, once, with a touch: it generates N LMS trees of 1024 leaves
+      (8 by default), and certifies attestation keys with these AAGUIDs, for subject CN NAME
+      (default \"ORG FIDO Attestation\"). --ca-issuers is the URL that certify-ca's bundle is
+      served at. With more than one unconfigured key, pass --ca-device.
   fido-attestation-ca certify-ca --root DIR --out FILE [--ca-device PATH]
-      Certifies the trees of a dabao-ca chip with the root, and writes the intermediates to FILE,
+      Certifies the trees of a CA with the root, and writes the intermediates to FILE,
       a certs-only PKCS #7 bundle (application/pkcs7-mime) to serve at the --ca-issuers URL.
   fido-attestation-ca new-batch --aaguid HEX --out FILE [--ca-device PATH]
       Has the CA chip generate a batch attestation key, which replaces its last one and never
@@ -172,8 +173,8 @@ fn configure_ca(args: &mut Args) -> Result<()> {
     if let Some(url) = ca_issuers {
         parameters.push((int(7), Value::Text(url)));
     }
-    let mut device = Device::open_ca(device.as_deref())?;
-    println!("generating {tree_count} trees on the CA chip");
+    let mut device = Device::open_ca(device.as_deref(), false)?;
+    println!("touch the key to make it a CA; it then generates {tree_count} trees");
     let response: Value = ciborium::from_reader(&device.cbor(CA_CONFIGURE, &encode(&map(parameters)))?[..])?;
     let (trees, leaves) = trees(&response)?;
     print_trees(&trees, leaves);
@@ -185,7 +186,7 @@ fn certify_ca(args: &mut Args) -> Result<()> {
     let out = PathBuf::from(args.required("--out")?);
     let device = args.option("--ca-device");
     args.finish()?;
-    let mut device = Device::open_ca(device.as_deref())?;
+    let mut device = Device::open_ca(device.as_deref(), true)?;
     let response: Value = ciborium::from_reader(&device.cbor(ctaphid::CA_INFO, &[])?[..])?;
     if get(&response, 1).and_then(Value::as_bool) != Some(true) {
         return Err("the CA chip is not configured; run configure-ca".into());
@@ -206,7 +207,7 @@ fn new_batch(args: &mut Args) -> Result<()> {
     if out.exists() {
         return Err(format!("{} exists", out.display()).into());
     }
-    let mut device = Device::open_ca(device.as_deref())?;
+    let mut device = Device::open_ca(device.as_deref(), true)?;
     let parameters = map(vec![(int(1), Value::Bytes(aaguid.to_vec())), (int(2), Value::Integer(unix_now().into()))]);
     let response: Value = ciborium::from_reader(&device.cbor(CA_NEW_BATCH, &encode(&parameters))?[..])?;
     let certificate = get(&response, 1).and_then(Value::as_bytes).ok_or("no certificate")?;
@@ -284,7 +285,7 @@ fn provision(args: &mut Args) -> Result<()> {
     }
 
     let mut authenticator = Device::open(device.as_deref())?;
-    let mut ca = Device::open_ca(ca_device.as_deref())?;
+    let mut ca = Device::open_ca(ca_device.as_deref(), true)?;
     let mut send = |command: u8, parameters: &Value| -> Result<Value> {
         Ok(ciborium::from_reader(&ca.cbor(command, &encode(parameters))?[..])?)
     };
@@ -504,7 +505,7 @@ mod tests {
     }
 
     impl Pki {
-        /// Sends a command to the CA chip as dabao-ca does.
+        /// Sends a command to the CA as dabao-fido does.
         fn send(&mut self, command: u8, parameters: &Value) -> Result<Value> {
             let field = |key| get(parameters, key).and_then(Value::as_bytes).unwrap().clone();
             match command {
@@ -715,6 +716,50 @@ mod tests {
 
         let (_, enterprise) = pki.enterprise(&[5; 32], AAGUID);
         assert!(pki.batch(&[5; 32], &enterprise).is_err());
+    }
+
+    /// The authenticator and its CA decode with opensk-core's CBOR reader, which only takes
+    /// canonical CBOR.
+    #[test]
+    fn requests_are_canonical_cbor() {
+        let canonical = |value: &Value| {
+            let encoded = encode(value);
+            cbor_vault2::reader::read(&encoded).unwrap_or_else(|e| panic!("{e:?} for {value:?}"));
+        };
+        canonical(&map(vec![
+            (int(1), Value::Text("NL".into())),
+            (int(2), Value::Text("Demo".into())),
+            (int(3), Value::Text("Demo CA".into())),
+            (int(4), Value::Text("Demo FIDO Attestation".into())),
+            (int(5), Value::Array(vec![Value::Bytes(AAGUID.to_vec())])),
+            (int(6), Value::Integer(8.into())),
+            (int(7), Value::Text(CA_ISSUERS.into())),
+        ]));
+        canonical(&map(vec![(int(1), Value::Bytes(AAGUID.to_vec())), (int(2), Value::Integer(unix_now().into()))]));
+
+        let mut pki = new_pki("cbor");
+        let batch = pki.chip.new_batch(AAGUID, Time::from_unix(1_798_502_400)).unwrap().certificate;
+        let keys = DeviceKeys::derive(&[5; 32]);
+        let delivery = deliver_batch(
+            |c, p| {
+                canonical(p);
+                pki.send(c, p)
+            },
+            &keys.encapsulation_key(),
+            &batch,
+        )
+        .unwrap();
+        canonical(&map(vec![(int(5), Value::Bytes(AAGUID.to_vec())), (int(7), delivery)]));
+        certify_enterprise(
+            |c, p| {
+                canonical(p);
+                pki.send(c, p)
+            },
+            &keys.enterprise_public_key(),
+            AAGUID,
+            1_798_502_400,
+        )
+        .unwrap();
     }
 
     #[test]

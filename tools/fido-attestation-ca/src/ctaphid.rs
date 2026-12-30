@@ -14,7 +14,7 @@ const CMD_KEEPALIVE: u8 = 0xBB;
 const CMD_ERROR: u8 = 0xBF;
 /// The start of a report descriptor's FIDO usage page (0xF1D0).
 const FIDO_USAGE_PAGE: [u8; 3] = [0x06, 0xD0, 0xF1];
-/// The INFO command of dabao-ca.
+/// The INFO command of the attestation CA of dabao-fido.
 pub const CA_INFO: u8 = 0x60;
 
 pub struct Device {
@@ -23,35 +23,55 @@ pub struct Device {
 }
 
 impl Device {
-    /// Opens the authenticator `path`, or else the first FIDO device that is not a CA chip.
+    /// Opens the authenticator `path`, or else the first FIDO device that is not a configured CA.
     pub fn open(path: Option<&str>) -> Result<Self> {
         if let Some(path) = path {
             return Device::at(PathBuf::from(path));
         }
         for (path, baochip) in fido_devices()? {
             let mut device = Device::at(path)?;
-            if !baochip || device.cbor(CA_INFO, &[]).is_err() {
+            if !baochip || device.ca_configured() != Some(true) {
                 return Ok(device);
             }
         }
         Err("no authenticator found; pass --device /dev/hidrawN".into())
     }
 
-    /// Opens the CA chip `path`, or else the first one found. Only Baochip devices are asked
-    /// whether they are one, so that no other authenticator gets an unknown vendor command.
-    pub fn open_ca(path: Option<&str>) -> Result<Self> {
+    /// Opens the CA `path`, or else the one Baochip key that is a CA, configured or not as
+    /// `configured` says. Only Baochip devices are asked, so that no other authenticator gets an
+    /// unknown vendor command.
+    pub fn open_ca(path: Option<&str>, configured: bool) -> Result<Self> {
         if let Some(path) = path {
             return Device::at(PathBuf::from(path));
         }
+        let mut found = Vec::new();
         for (path, baochip) in fido_devices()? {
             if baochip {
-                let mut device = Device::at(path)?;
-                if device.cbor(CA_INFO, &[]).is_ok() {
-                    return Ok(device);
+                let mut device = Device::at(path.clone())?;
+                if device.ca_configured() == Some(configured) {
+                    found.push((path, device));
                 }
             }
         }
-        Err("no CA chip found; pass --ca-device /dev/hidrawN".into())
+        let state = if configured { "configured" } else { "unconfigured" };
+        match found.len() {
+            1 => Ok(found.pop().expect("one was found").1),
+            0 => Err(format!("no {state} CA found; pass --ca-device /dev/hidrawN").into()),
+            _ => {
+                let paths: Vec<String> = found.iter().map(|(path, _)| path.display().to_string()).collect();
+                Err(format!("several {state} CAs ({}); pass --ca-device", paths.join(", ")).into())
+            }
+        }
+    }
+
+    /// Whether this key is a configured CA, or `None` if it has no CA.
+    fn ca_configured(&mut self) -> Option<bool> {
+        let response = self.cbor(CA_INFO, &[]).ok()?;
+        let info: ciborium::Value = ciborium::from_reader(&response[..]).ok()?;
+        info.as_map()?
+            .iter()
+            .find(|(key, _)| key.as_integer() == Some(1.into()))
+            .and_then(|(_, value)| value.as_bool())
     }
 
     fn at(path: PathBuf) -> Result<Self> {

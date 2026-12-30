@@ -1,4 +1,5 @@
-//! The CA's slots, sealing key and counters in the keystore, and randomness from the TRNG.
+//! The slots, sealing key and counters of the attestation CA (`opensk_core::ctap::ca`) in the
+//! keystore, and its randomness from the TRNG.
 
 use bao1x_api::offsets::dabao::{APP_CA_COUNTERS, APP_CA_INDICES};
 use bao1x_hal_service::trng::Trng;
@@ -9,21 +10,21 @@ use keystore::Keystore;
 const _: () = assert!(APP_CA_INDICES.end - APP_CA_INDICES.start == SLOTS);
 const _: () = assert!(APP_CA_COUNTERS.end - APP_CA_COUNTERS.start == MAX_TREES);
 
-pub struct DabaoPlatform {
+pub struct CaPlatform {
     keystore: Keystore,
     trng: Trng,
 }
 
-impl DabaoPlatform {
+impl CaPlatform {
     pub fn new(xns: &xous_names::XousNames) -> Self {
-        DabaoPlatform {
-            keystore: Keystore::new_key(xns, "dabao-ca"),
+        CaPlatform {
+            keystore: Keystore::new_key(xns, "dabao-fido-ca"),
             trng: Trng::new(xns).expect("couldn't connect to the TRNG"),
         }
     }
 }
 
-impl Platform for DabaoPlatform {
+impl Platform for CaPlatform {
     fn read_slot(&mut self, index: usize) -> Result<[u8; SLOT_LENGTH]> {
         assert!(index < SLOTS);
         self.keystore
@@ -55,7 +56,7 @@ impl Platform for DabaoPlatform {
 
     fn increment_counter(&mut self, tree: usize) -> Result<()> {
         assert!(tree < MAX_TREES);
-        // Safety: APP_CA_COUNTERS holds a counter for each tree, and only dabao-ca uses them.
+        // Safety: APP_CA_COUNTERS holds a counter for each tree, and only the CA uses them.
         unsafe { self.keystore.inc_owc(APP_CA_COUNTERS.start + tree) }
             .map_err(|e| format!("couldn't increment the counter of tree {tree}: {e:?}").into())
     }

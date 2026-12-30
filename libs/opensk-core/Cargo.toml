@@ -30,6 +30,8 @@ hosted-baosec = ["ctap-crypto/hosted-baosec"]
 with_ctap1 = ["ctap-crypto/with_ctap1"]
 ed25519 = ["ed25519-compact"]
 ml-dsa = ["dep:ml-dsa", "dep:fido-attestation"]
+# vendor commands of an attestation CA that the environment runs (ctap::ca)
+ca = ["ml-dsa"]
 vendor_hid = []
 std = []
 fuzz = []

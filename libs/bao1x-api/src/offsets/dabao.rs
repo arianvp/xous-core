@@ -65,10 +65,9 @@ pub const APP_BIO_CODE_VALID: usize = 2;
 pub const APP_BIO_CODE_INDICES: core::ops::Range<usize> = 3..123;
 
 // offsets into the application slot range for the FIDO2 credential store of dabao-fido
-pub const APP_FIDO_INDICES: core::ops::Range<usize> = 128..1536;
+pub const APP_FIDO_INDICES: core::ops::Range<usize> = 128..1390;
 
-// offsets into the application slot range for the attestation CA of dabao-ca. A chip runs either
-// dabao-fido or dabao-ca, so this overlaps APP_FIDO_INDICES.
-pub const APP_CA_INDICES: core::ops::Range<usize> = 128..274;
-// the application one-way counters of the trees of dabao-ca, one per tree
+// offsets into the application slot range for the attestation CA of dabao-fido
+pub const APP_CA_INDICES: core::ops::Range<usize> = 1390..1536;
+// the application one-way counters of the trees of the attestation CA of dabao-fido, one per tree
 pub const APP_CA_COUNTERS: core::ops::Range<usize> = crate::APP_OWC_BEGIN..crate::APP_OWC_BEGIN + 32;

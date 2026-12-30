@@ -42,6 +42,8 @@ pub enum ResponseData {
     AuthenticatorVendorConfigure(AuthenticatorVendorConfigureResponse),
     AuthenticatorVendorUpgrade,
     AuthenticatorVendorUpgradeInfo(AuthenticatorVendorUpgradeInfoResponse),
+    #[cfg(feature = "ca")]
+    AuthenticatorCa(cbor::Value),
 }
 
 impl From<ResponseData> for Option<cbor::Value> {
@@ -60,6 +62,8 @@ impl From<ResponseData> for Option<cbor::Value> {
             ResponseData::AuthenticatorVendorConfigure(data) => Some(data.into()),
             ResponseData::AuthenticatorVendorUpgrade => None,
             ResponseData::AuthenticatorVendorUpgradeInfo(data) => Some(data.into()),
+            #[cfg(feature = "ca")]
+            ResponseData::AuthenticatorCa(data) => Some(data),
         }
     }
 }

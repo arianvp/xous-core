@@ -2030,24 +2030,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dabao-ca"
-version = "0.1.0"
-dependencies = [
- "bao1x-api 0.1.4",
- "bao1x-hal-service",
- "ciborium",
- "fido-attestation",
- "keystore",
- "log",
- "sha2 0.11.0",
- "usb-bao1x",
- "utralib 0.1.27",
- "xous 0.9.71 (registry+https://github.com/rust-lang/crates.io-index)",
- "xous-api-log",
- "xous-api-names",
-]
-
-[[package]]
 name = "dabao-console"
 version = "0.1.0"
 dependencies = [
@@ -2086,6 +2068,7 @@ dependencies = [
  "bao1x-hal-service",
  "bio-lib",
  "ctap-crypto-vault2",
+ "fido-attestation",
  "keystore",
  "log",
  "opensk-core",
@@ -3012,6 +2995,7 @@ dependencies = [
 name = "fido-attestation-ca"
 version = "0.1.0"
 dependencies = [
+ "cbor-vault2",
  "ciborium",
  "fido-attestation",
  "getrandom 0.4.3",

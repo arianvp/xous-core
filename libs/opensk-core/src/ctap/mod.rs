@@ -14,6 +14,8 @@
 // limitations under the License.
 
 pub mod apdu;
+#[cfg(feature = "ca")]
+pub mod ca;
 mod client_pin;
 pub mod command;
 mod config_command;
@@ -861,6 +863,10 @@ impl CtapState {
             }
             Command::AuthenticatorVendorUpgrade(params) => self.process_vendor_upgrade(env, params),
             Command::AuthenticatorVendorUpgradeInfo => self.process_vendor_upgrade_info(env),
+            #[cfg(feature = "ca")]
+            Command::AuthenticatorCa(command) => {
+                ca::process(env, command, channel).map(ResponseData::AuthenticatorCa)
+            }
             Command::AuthenticatorGetInfo => self.process_get_info(env),
             _ => Err(Ctap2StatusCode::CTAP1_ERR_INVALID_COMMAND),
         }
