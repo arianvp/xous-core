@@ -31,6 +31,10 @@ enum SerialListenMode {
     ConsoleListener,
 }
 
+/// How long a FIDO report may wait for room in the endpoint buffer before it is dropped.
+#[cfg(target_os = "xous")]
+const FIDO_TX_TIMEOUT_MS: u64 = 500;
+
 fn main() -> ! {
     #[cfg(target_os = "xous")]
     // expand stack size due to larger reserve for application buffers
@@ -460,18 +464,31 @@ pub(crate) fn main_hw() -> ! {
                         // scope this so the borrow is released before the IRQ is tripped
                         cu.fido_tx_queue.borrow_mut().push_back(u2f_msg);
                     }
-                    cu.sw_irq(UsbIrqReq::FidoTx);
-                    // ensure that the interrupt has happened, because the interrupt can create
-                    // concurrency issues on the fido_tx_queue if we've re-entered this function
-                    // before the interrupt has processed
-                    while !cu.irq_serviced.load(Ordering::SeqCst) {
-                        xous::yield_slice();
-                    }
-                    // clear the serviced flag here - this is OK because this is the only other thread
-                    // that can access the variable.
-                    cu.irq_serviced.store(false, Ordering::SeqCst);
-                    log::debug!("enqueued U2F packet {:x?}", u2f_ipc.data);
-                    u2f_ipc.code = U2fCode::TxAck;
+                    // The endpoint buffer holds only a few reports. Until the host has collected
+                    // enough of them to make room, the report stays queued and is retried.
+                    let deadline = tt.elapsed_ms() + FIDO_TX_TIMEOUT_MS;
+                    u2f_ipc.code = loop {
+                        cu.sw_irq(UsbIrqReq::FidoTx);
+                        // ensure that the interrupt has happened, because the interrupt can create
+                        // concurrency issues on the fido_tx_queue if we've re-entered this function
+                        // before the interrupt has processed
+                        while !cu.irq_serviced.load(Ordering::SeqCst) {
+                            xous::yield_slice();
+                        }
+                        // clear the serviced flag here - this is OK because this is the only other
+                        // thread that can access the variable.
+                        cu.irq_serviced.store(false, Ordering::SeqCst);
+                        if cu.fido_tx_queue.borrow().is_empty() {
+                            log::debug!("enqueued U2F packet {:x?}", u2f_ipc.data);
+                            break U2fCode::TxAck;
+                        }
+                        if tt.elapsed_ms() > deadline {
+                            log::warn!("U2fTx: the host is not collecting reports, dropping one");
+                            cu.fido_tx_queue.borrow_mut().clear();
+                            break U2fCode::Hangup;
+                        }
+                        tt.sleep_ms(1).ok();
+                    };
                 } else {
                     u2f_ipc.code = U2fCode::Denied;
                 }
